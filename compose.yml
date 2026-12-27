@@ -1,0 +1,20 @@
+services:
+  simulator:
+    build: .
+    image: minte9/recallforge-simulator:${APP_VERSION:-0.1.0}
+    container_name: recallforge-simulator
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:9191:9191"
+
+    environment:
+      RECALLFORGE_BASE_URL: http://recallforge-app:9090
+      APP_SIMULATION_SECRET: ${APP_SIMULATION_SECRET}
+
+    networks:
+      - recallforge-lab
+
+networks:
+  recallforge-lab:
+    external: true

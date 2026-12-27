@@ -1,0 +1,134 @@
+package dev.recallforge.simulator.client;
+
+import java.net.CookieManager;
+import java.net.CookiePolicy;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.Map;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+
+@Component
+public class RecallForgeClient {
+
+    private final String baseUrl;
+    private final String simulationSecret;
+    private final RestClient restClient;
+
+    public RecallForgeClient(
+            @Value("${recallforge.base-url}")
+            String baseUrl,
+
+            @Value("${recallforge.simulation-secret}")
+            String simulationSecret) {
+
+        this.baseUrl = baseUrl;
+        this.simulationSecret = simulationSecret;
+        this.restClient = buildClient();
+    }
+
+    private RestClient buildClient() {
+
+        CookieManager cookieManager = new CookieManager();
+
+        cookieManager.setCookiePolicy(
+            CookiePolicy.ACCEPT_ORIGINAL_SERVER
+        );
+
+        HttpClient httpClient = HttpClient.newBuilder()
+            .cookieHandler(cookieManager)
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
+
+        JdkClientHttpRequestFactory requestFactory =
+            new JdkClientHttpRequestFactory(httpClient);
+
+        requestFactory.setReadTimeout(
+            Duration.ofSeconds(30)
+        );
+
+        return RestClient.builder()
+            .baseUrl(baseUrl)
+            .requestFactory(requestFactory)
+            .build();
+    }
+
+    public int checkConnection() {
+
+        return restClient.get()
+            .uri("/login")
+            .retrieve()
+            .toBodilessEntity()
+            .getStatusCode()
+            .value();
+    }
+
+    public Map<?, ?> createUser(String virtualUserId) {
+
+        return restClient.post()
+            .uri("/api/simulation/users")
+            .header("X-Simulation-Secret", simulationSecret)
+            .body(Map.of("virtualUserId", virtualUserId))
+            .retrieve()
+            .body(Map.class);
+    }
+
+    public VirtualUserSession login(String virtualUserId) {
+
+        // Independent HTTP client and cookie store
+        RestClient userClient = buildClient();
+
+        var response = userClient.post()
+            .uri("/api/simulation/auth/login")
+            .header("X-Simulation-Secret", simulationSecret)
+            .body(Map.of("virtualUserId", virtualUserId))
+            .retrieve()
+            .toEntity(Map.class);
+
+        if (!response.getStatusCode().is2xxSuccessful()
+                || response.getBody() == null
+                || !Boolean.TRUE.equals(
+                    response.getBody().get("authenticated"))) {
+
+            throw new IllegalStateException(
+                "Simulation login failed: " + virtualUserId
+            );
+        }
+
+        return new VirtualUserSession(
+            virtualUserId,
+            userClient
+        );
+    }
+
+    public Map<?, ?> getCurrentUser(VirtualUserSession session) {
+
+        return session.getRestClient()
+            .get()
+            .uri("/api/me")
+            .retrieve()
+            .body(Map.class);
+    }
+
+    public Map<?, ?> getDashboard(VirtualUserSession session) {
+
+        return session.getRestClient()
+            .get()
+            .uri("/api/dashboard")
+            .retrieve()
+            .body(Map.class);
+    }
+
+    public void logout(VirtualUserSession session) {
+
+        session.getRestClient()
+            .post()
+            .uri("/logout")
+            .retrieve()
+            .toBodilessEntity();
+    }
+}

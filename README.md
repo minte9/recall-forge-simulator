@@ -85,5 +85,7 @@ git push -u origin main
 ```
 
 Use a separate Docker Hub image as well:
+
 minte9/recallforge:2.0.0
 minte9/recallforge-simulator:0.1.0
+

@@ -2,26 +2,55 @@ package dev.recallforge.simulator.controller;
 
 import java.util.Map;
 
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import dev.recallforge.simulator.client.RecallForgeClient;
+import dev.recallforge.simulator.client.VirtualUserSession;
 
-import dev.recallforge.simulator.service.RecallForgeClient;
+import org.springframework.web.bind.annotation.*;
 
-@RestController 
-@RequestMapping("/api/simulator") 
+@RestController
+@RequestMapping("/api/simulator")
 public class SimulatorController {
 
-    private RecallForgeClient client;
+    private final RecallForgeClient recallForgeClient;
 
-    public SimulatorController(RecallForgeClient client) {
-        this.client = client;
+    public SimulatorController(
+            RecallForgeClient recallForgeClient) {
+
+        this.recallForgeClient = recallForgeClient;
     }
 
     @GetMapping("/connection")
-    public Map<String, Object> connection() {
+    public Map<String, Integer> checkConnection() {
+
         return Map.of(
-                "recallforgeStatus", client.checkConnection()
+            "recallforgeStatus",
+            recallForgeClient.checkConnection()
         );
+    }
+
+    @PostMapping("/test/{virtualUserId}")
+    public Map<String, Object> testUser(
+            @PathVariable String virtualUserId) {
+
+        Map<?, ?> user =
+            recallForgeClient.createUser(virtualUserId);
+
+        VirtualUserSession session =
+            recallForgeClient.login(virtualUserId);
+
+        try {
+
+            Map<?, ?> dashboard =
+                recallForgeClient.getDashboard(session);
+
+            return Map.of(
+                "user", user,
+                "authenticated", true,
+                "dashboard", dashboard
+            );
+
+        } finally {
+            recallForgeClient.logout(session);
+        }
     }
 }
