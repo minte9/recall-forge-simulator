@@ -38,4 +38,4 @@ out/
 
 .env
 
-simulation-result.json
+simulation-*.json

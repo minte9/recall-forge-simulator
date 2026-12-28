@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 
 import dev.recallforge.simulator.client.RecallForgeClient;
 import dev.recallforge.simulator.client.VirtualUserSession;
@@ -78,18 +79,28 @@ public class SimulationEngine {
                     break;
                 }
 
-                if (dailyReviewLimitReached(session)) {
-
-                    status = SimulationStatus.DAILY_LIMIT_REACHED;
-                    message = "Daily review limit reached";
-                    break;
-                }
-
                 long reviewStartedAt = System.nanoTime();
 
-                ReviewQuestionResponse question =
-                    recallForgeClient.startReview(
+                ReviewQuestionResponse question;
+
+                try {
+
+                    question = recallForgeClient.startReview(
                         session, request.category());
+
+                } catch (HttpClientErrorException.TooManyRequests ex) {
+
+                    status = SimulationStatus.DAILY_QUESTION_LIMIT_REACHED;
+                    message = ex.getResponseBodyAsString();
+
+                    log.info(
+                        "Question limit reached for user {}: {}",
+                        virtualUserId,
+                        message
+                    );
+
+                    break;
+                }
 
                 if (question.done()) {
 
@@ -122,9 +133,28 @@ public class SimulationEngine {
                 // is submitted, even if the response fails.
                 dueAfter = -1;
 
-                AnswerResponse answer =
-                    recallForgeClient.submitAnswer(
+                AnswerResponse answer;
+
+                try {
+
+                    answer = recallForgeClient.submitAnswer(
                         session, answerRequest);
+
+                } catch (HttpClientErrorException.TooManyRequests ex) {
+
+                    status = SimulationStatus.DAILY_LIMIT_REACHED;
+                    message = ex.getResponseBodyAsString();
+
+                    dueAfter = queue.dueCount();
+
+                    log.info(
+                        "Review limit reached for user {}: {}",
+                        virtualUserId,
+                        message
+                    );
+
+                    break;
+                }
 
                 SimulationReviewResult review =
                     new SimulationReviewResult(
@@ -221,25 +251,6 @@ public class SimulationEngine {
             message,
             List.copyOf(reviews)
         );
-    }
-
-    private boolean dailyReviewLimitReached(
-            VirtualUserSession session) {
-
-        Map<?, ?> dashboard =
-            recallForgeClient.getDashboard(session);
-
-        Object limit = dashboard.get("dailyReviewLimit");
-        Object reviewed = dashboard.get("reviewsToday");
-
-        if (limit instanceof Number max
-                && reviewed instanceof Number count) {
-
-            return max.longValue() > 0
-                && count.longValue() >= max.longValue();
-        }
-
-        return false;
     }
 
     private int extractXp(AnswerResponse answer) {
