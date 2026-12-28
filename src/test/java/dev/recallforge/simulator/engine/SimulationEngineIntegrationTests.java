@@ -16,7 +16,6 @@ import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import dev.recallforge.simulator.client.RecallForgeClient;
@@ -123,17 +122,37 @@ class SimulationEngineIntegrationTests {
     }
 
     @Test
-    @Disabled("Known bug: the engine reads reviewsToday instead of "
-        + "reviewsTodayByMode, and the dashboard of the default category")
-    void stopsWhenTheDailyLimitOfTheCategoryIsReached() {
+    void keepsEarlierReviewsWhenTheDailyReviewLimitIsReached() {
 
-        recallForge.dailyLimit = 2;
+        recallForge.dailyReviewLimit = 2;
 
         SimulationResult result = simulate(5);
 
         assertThat(result.status())
             .isEqualTo(SimulationStatus.DAILY_LIMIT_REACHED);
+        assertThat(result.message())
+            .isEqualTo(RecallForgeStub.REVIEW_LIMIT_MESSAGE);
         assertThat(result.completedReviews()).isEqualTo(2);
+        assertThat(result.dueAfter()).isEqualTo(3);
+        assertThat(count(ANSWER)).isEqualTo(3); // the last one is rejected
+        assertLoggedOut();
+    }
+
+    @Test
+    void submitsNothingMoreWhenTheDailyQuestionLimitIsReached() {
+
+        recallForge.dailyQuestionLimit = 2;
+
+        SimulationResult result = simulate(5);
+
+        assertThat(result.status())
+            .isEqualTo(SimulationStatus.DAILY_QUESTION_LIMIT_REACHED);
+        assertThat(result.message())
+            .isEqualTo(RecallForgeStub.QUESTION_LIMIT_MESSAGE);
+        assertThat(result.completedReviews()).isEqualTo(2);
+        assertThat(result.dueAfter()).isEqualTo(3);
+        assertThat(count(START)).isEqualTo(3); // the last one is rejected
+        assertThat(count(ANSWER)).isEqualTo(2);
         assertLoggedOut();
     }
 
@@ -213,11 +232,14 @@ class SimulationEngineIntegrationTests {
     private static class RecallForgeStub {
 
         static final String SECRET = "test-secret";
+        static final String REVIEW_LIMIT_MESSAGE = "Review limit reached";
+        static final String QUESTION_LIMIT_MESSAGE = "Question limit reached";
         private static final String SESSION_COOKIE = "JSESSIONID=stub-session";
 
         final List<String> requests = new CopyOnWriteArrayList<>();
         volatile int due = 5;
-        volatile int dailyLimit = 20;
+        volatile int dailyReviewLimit = 20;
+        volatile int dailyQuestionLimit = 20;
         volatile int failingAnswer;
         volatile Double scoreOverride;
         volatile boolean forcePractice;
@@ -269,14 +291,7 @@ class SimulationEngineIntegrationTests {
                     respond(exchange, 200, """
                         {"dueCount":%d,"nextReviewAt":null,"doneForToday":%b}
                         """.formatted(due - answered, answered >= due));
-                case "GET /api/dashboard" -> respondDashboard(exchange);
-                case "POST /api/reviews/start" ->
-                    respond(exchange, 200, """
-                        {"topicId":%d,"topicTitle":"Topic %1$d",
-                         "question":"Question %1$d","done":false,
-                         "message":null,"forcePractice":%b,
-                         "reviewMode":"RECALL"}
-                        """.formatted(answered + 1, forcePractice));
+                case "POST /api/reviews/start" -> respondQuestion(exchange);
                 case "POST /api/reviews/answer" ->
                     respondAnswer(exchange, body);
                 case "POST /logout" -> {
@@ -287,18 +302,20 @@ class SimulationEngineIntegrationTests {
             }
         }
 
-        /** Like RecallForge, counts per category and defaults to Java. */
-        private void respondDashboard(HttpExchange exchange)
+        private void respondQuestion(HttpExchange exchange)
                 throws IOException {
 
-            String query = exchange.getRequestURI().getQuery();
-            boolean docker =
-                query != null && query.contains("category=Docker");
+            if (answered >= dailyQuestionLimit) {
+                respond(exchange, 429, QUESTION_LIMIT_MESSAGE);
+                return;
+            }
 
             respond(exchange, 200, """
-                {"dailyReviewLimit":%d,
-                 "reviewsTodayByMode":{"RECALL":%d,"CODE_REVIEW":0}}
-                """.formatted(dailyLimit, docker ? answered : 0));
+                {"topicId":%d,"topicTitle":"Topic %1$d",
+                 "question":"Question %1$d","done":false,
+                 "message":null,"forcePractice":%b,
+                 "reviewMode":"RECALL"}
+                """.formatted(answered + 1, forcePractice));
         }
 
         private void respondAnswer(HttpExchange exchange, String body)
@@ -310,8 +327,8 @@ class SimulationEngineIntegrationTests {
                 respond(exchange, 500, null);
                 return;
             }
-            if (number > dailyLimit) {
-                respond(exchange, 429, null);
+            if (number > dailyReviewLimit) {
+                respond(exchange, 429, REVIEW_LIMIT_MESSAGE);
                 return;
             }
 

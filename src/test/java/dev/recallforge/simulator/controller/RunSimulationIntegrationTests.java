@@ -195,11 +195,6 @@ class RunSimulationIntegrationTests {
                     respond(exchange, 200, """
                         {"dueCount":%d,"nextReviewAt":null,"doneForToday":false}
                         """.formatted(5 - userAnswers.size()));
-                case "GET /api/dashboard" ->
-                    respond(exchange, 200, """
-                        {"dailyReviewLimit":20,
-                         "reviewsTodayByMode":{"RECALL":0}}
-                        """);
                 case "POST /api/reviews/start" ->
                     respond(exchange, 200, """
                         {"topicId":42,"topicTitle":"Beans",
