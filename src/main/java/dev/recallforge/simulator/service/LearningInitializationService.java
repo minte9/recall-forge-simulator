@@ -7,7 +7,9 @@ import java.util.ArrayList;
 import dev.recallforge.simulator.client.RecallForgeClient;
 import dev.recallforge.simulator.client.VirtualUserSession;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class LearningInitializationService {
@@ -44,7 +46,8 @@ public class LearningInitializationService {
                 if (!availableCategories.contains(category)
                         || topicCounts.getOrDefault(category, 0L) == 0) {
 
-                    throw new IllegalArgumentException(
+                    throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
                         "Unavailable or empty starter pack: " + category
                     );
                 }

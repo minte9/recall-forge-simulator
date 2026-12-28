@@ -3,6 +3,9 @@ package dev.recallforge.simulator.controller;
 import java.util.List;
 import java.util.Map;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -68,7 +71,7 @@ public class SimulatorController {
     @PostMapping("/initialize/{virtualUserId}")
     public Map<String, Object> initializeUser(
             @PathVariable String virtualUserId,
-            @RequestBody InitializeRequest request) {
+            @Valid @RequestBody InitializeRequest request) {
 
         return learningInitializationService.initialize(
             virtualUserId,
@@ -77,6 +80,6 @@ public class SimulatorController {
     }
 
     public record InitializeRequest(
-        List<String> categories
+        @NotNull List<String> categories
     ) {}
 }
