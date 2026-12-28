@@ -28,6 +28,10 @@ import dev.recallforge.simulator.engine.AnswerGenerator;
 import dev.recallforge.simulator.model.AnswerStrategy;
 import dev.recallforge.simulator.model.SimulatedAnswer;
 
+import dev.recallforge.simulator.engine.SimulationEngine;
+import dev.recallforge.simulator.dto.SimulationRequest;
+import dev.recallforge.simulator.dto.SimulationResult;
+
 @RestController
 @RequestMapping("/api/simulator")
 public class SimulatorController {
@@ -35,15 +39,18 @@ public class SimulatorController {
     private final RecallForgeClient recallForgeClient;
     private final LearningInitializationService learningInitializationService;
     private final AnswerGenerator answerGenerator;
+    private final SimulationEngine simulationEngine;
 
     public SimulatorController(
             RecallForgeClient recallForgeClient,
             LearningInitializationService learningInitializationService,
-            AnswerGenerator answerGenerator) {
+            AnswerGenerator answerGenerator,
+            SimulationEngine simulationEngine) {
 
         this.recallForgeClient = recallForgeClient;
         this.learningInitializationService = learningInitializationService;
         this.answerGenerator = answerGenerator;
+        this.simulationEngine = simulationEngine;
     }
 
     @GetMapping("/connection")
@@ -170,5 +177,13 @@ public class SimulatorController {
         } finally {
             recallForgeClient.logout(session);
         }
+    }
+
+    @PostMapping("/run/{virtualUserId}")
+    public SimulationResult runSimulation(
+            @PathVariable String virtualUserId,
+            @Valid @RequestBody SimulationRequest request) {
+
+        return simulationEngine.run(virtualUserId, request);
     }
 }
