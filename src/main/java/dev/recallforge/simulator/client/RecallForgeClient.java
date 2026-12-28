@@ -15,6 +15,11 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.core.ParameterizedTypeReference;
 
+import dev.recallforge.simulator.dto.AnswerRequest;
+import dev.recallforge.simulator.dto.AnswerResponse;
+import dev.recallforge.simulator.dto.ReviewQuestionResponse;
+import dev.recallforge.simulator.dto.ReviewQueueResponse;
+
 @Component
 public class RecallForgeClient {
 
@@ -137,56 +142,109 @@ public class RecallForgeClient {
     }
 
     public List<String> getStarterPackCategories(
-                VirtualUserSession session) {
-    
-            List<List<String>> rows = session.getRestClient()
-                .get()
-                .uri("/api/starter-packs/rows")
-                .retrieve()
-                .body(new ParameterizedTypeReference<
-                    List<List<String>>>() {});
-    
-            return rows.stream()
-                .flatMap(List::stream)
-                .distinct()
-                .toList();
+            VirtualUserSession session) {
+
+        List<List<String>> rows = session.getRestClient()
+            .get()
+            .uri("/api/starter-packs/rows")
+            .retrieve()
+            .body(new ParameterizedTypeReference<
+                List<List<String>>>() {});
+
+        return rows.stream()
+            .flatMap(List::stream)
+            .distinct()
+            .toList();
+    }
+
+    public Map<String, Long> getStarterPackTopicCounts(
+            VirtualUserSession session) {
+
+        return session.getRestClient()
+            .get()
+            .uri("/api/starter-packs/topic-counts")
+            .retrieve()
+            .body(new ParameterizedTypeReference<
+                Map<String, Long>>() {});
+    }
+
+    public void importStarterPack(
+            VirtualUserSession session,
+            String category) {
+
+        var response = session.getRestClient()
+            .post()
+            .uri("/api/starter-packs/{category}/import", category)
+            .retrieve()
+            .toBodilessEntity();
+
+        if (response.getStatusCode().value() != 204) {
+            throw new IllegalStateException(
+                "Starter pack import failed: " + category
+            );
         }
-    
-        public Map<String, Long> getStarterPackTopicCounts(
-                VirtualUserSession session) {
-    
-            return session.getRestClient()
-                .get()
-                .uri("/api/starter-packs/topic-counts")
-                .retrieve()
-                .body(new ParameterizedTypeReference<
-                    Map<String, Long>>() {});
-        }
-    
-        public void importStarterPack(
-                VirtualUserSession session,
-                String category) {
-    
-            var response = session.getRestClient()
-                .post()
-                .uri("/api/starter-packs/{category}/import", category)
-                .retrieve()
-                .toBodilessEntity();
-    
-            if (response.getStatusCode().value() != 204) {
-                throw new IllegalStateException(
-                    "Starter pack import failed: " + category
-                );
-            }
-        }
-    
-        public Map<?, ?> getStarterPackProgress(
-                VirtualUserSession session) {
-    
-            return session.getRestClient()
-                .get()
-                .uri("/api/starter-packs/progress")
-                .retrieve()
-                .body(Map.class);
-        }
+    }
+
+    public Map<?, ?> getStarterPackProgress(
+            VirtualUserSession session) {
+
+        return session.getRestClient()
+            .get()
+            .uri("/api/starter-packs/progress")
+            .retrieve()
+            .body(Map.class);
+    }
+
+    public ReviewQueueResponse getDailyQueue(
+            VirtualUserSession session,
+            String category) {
+
+        return session.getRestClient()
+            .get()
+            .uri(builder -> builder
+                .path("/api/reviews/queue/today")
+                .queryParam("category", category)
+                .queryParam("mode", "RECALL")
+                .build())
+            .retrieve()
+            .body(ReviewQueueResponse.class);
+    }
+
+    public ReviewQuestionResponse startReview(
+            VirtualUserSession session,
+            String category) {
+
+        return session.getRestClient()
+            .post()
+            .uri(builder -> builder
+                .path("/api/reviews/start")
+                .queryParam("category", category)
+                .queryParam("mode", "RECALL")
+                .build())
+            .retrieve()
+            .body(ReviewQuestionResponse.class);
+    }
+
+    public AnswerResponse submitAnswer(
+            VirtualUserSession session,
+            AnswerRequest request) {
+
+        return session.getRestClient()
+            .post()
+            .uri("/api/reviews/answer")
+            .body(request)
+            .retrieve()
+            .body(AnswerResponse.class);
+    }
+
+    public List<?> getFeedbackHistory(
+            VirtualUserSession session,
+            Long topicId) {
+
+        return session.getRestClient()
+            .get()
+            .uri("/api/reviews/{topicId}/feedback-history", topicId)
+            .retrieve()
+            .body(List.class);
+    }
 }
