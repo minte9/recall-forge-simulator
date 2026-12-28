@@ -24,20 +24,26 @@ import dev.recallforge.simulator.dto.AnswerResponse;
 import dev.recallforge.simulator.dto.ReviewQuestionResponse;
 import dev.recallforge.simulator.dto.ReviewQueueResponse;
 
+import dev.recallforge.simulator.engine.AnswerGenerator;
+import dev.recallforge.simulator.model.AnswerStrategy;
+import dev.recallforge.simulator.model.SimulatedAnswer;
+
 @RestController
 @RequestMapping("/api/simulator")
 public class SimulatorController {
 
     private final RecallForgeClient recallForgeClient;
     private final LearningInitializationService learningInitializationService;
+    private final AnswerGenerator answerGenerator;
 
     public SimulatorController(
             RecallForgeClient recallForgeClient,
-            LearningInitializationService learningInitializationService) {
+            LearningInitializationService learningInitializationService,
+            AnswerGenerator answerGenerator) {
 
         this.recallForgeClient = recallForgeClient;
-        this.learningInitializationService =
-            learningInitializationService;
+        this.learningInitializationService = learningInitializationService;
+        this.answerGenerator = answerGenerator;
     }
 
     @GetMapping("/connection")
@@ -93,7 +99,8 @@ public class SimulatorController {
     @PostMapping("/test-review/{virtualUserId}")
     public Map<String, Object> testReview(
             @PathVariable String virtualUserId,
-            @RequestParam(defaultValue = "Java") String category) {
+            @RequestParam(defaultValue = "Java") String category,
+            @RequestParam(defaultValue = "GOOD") AnswerStrategy strategy) {
 
         VirtualUserSession session =
             recallForgeClient.login(virtualUserId);
@@ -129,10 +136,17 @@ public class SimulatorController {
                 return result;
             }
 
+            SimulatedAnswer simulatedAnswer =
+                answerGenerator.generate(strategy);
+
+            result.put("strategy", strategy);
+            result.put("simulatedAnswer", simulatedAnswer.name());
+            result.put("expectedScore", simulatedAnswer.getExpectedScore());
+
             AnswerRequest request = new AnswerRequest(
                 question.topicId(),
                 question.question(),
-                "SIMULATED_GOOD",
+                simulatedAnswer.getMarker(),
                 false,
                 question.reviewMode()
             );
