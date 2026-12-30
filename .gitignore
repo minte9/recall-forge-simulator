@@ -39,4 +39,5 @@ out/
 .env
 
 simulator-cookies.txt
+population-*.json
 simulation-*.json
