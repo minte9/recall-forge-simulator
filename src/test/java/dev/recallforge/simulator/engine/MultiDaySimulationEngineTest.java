@@ -17,10 +17,12 @@ import org.mockito.InOrder;
 import dev.recallforge.simulator.dto.*;
 import dev.recallforge.simulator.generator.PopulationGenerator;
 import dev.recallforge.simulator.model.*;
+import dev.recallforge.simulator.service.LearningSnapshotService;
 import dev.recallforge.simulator.service.PopulationInitializationService;
 import dev.recallforge.simulator.service.SimulationCalendar;
 import dev.recallforge.simulator.service.SimulationClockService;
 import dev.recallforge.simulator.service.SimulationClockService.Advancement;
+import dev.recallforge.simulator.statistics.LearningStatisticsAggregator;
 import dev.recallforge.simulator.statistics.MultiDayStatisticsAggregator;
 
 /** Scheduling only: which user advances to what time, in what order. */
@@ -42,7 +44,9 @@ class MultiDaySimulationEngineTest {
         new MultiDaySimulationEngine(
             generator, initialization, sessions, clocks,
             new SimulationCalendar("Europe/Bucharest", "09:00"),
-            new MultiDayStatisticsAggregator());
+            new MultiDayStatisticsAggregator(),
+            mock(LearningSnapshotService.class),
+            new LearningStatisticsAggregator());
 
     @BeforeEach
     void setUp() {
@@ -121,7 +125,7 @@ class MultiDaySimulationEngineTest {
 
     private static MultiDayPopulationRequest request(int days) {
         return new MultiDayPopulationRequest(days, new PopulationRequest(
-            2, 1, List.of("Java"), 1, null));
+            2, 1, List.of("Java"), 1, null), null);
     }
 
     private static VirtualUserProfile user(String id) {

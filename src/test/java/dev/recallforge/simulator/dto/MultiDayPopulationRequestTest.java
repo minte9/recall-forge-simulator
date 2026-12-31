@@ -26,7 +26,23 @@ class MultiDayPopulationRequestTest {
 
         var request = new MultiDayPopulationRequest(
             days,
-            new PopulationRequest(users, 1, List.of("Java"), 1, null));
+            new PopulationRequest(users, 1, List.of("Java"), 1, null),
+            null);
+
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            assertThat(factory.getValidator().validate(request).isEmpty())
+                .isEqualTo(valid);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"-1, false", "0, true", "1, true", "180, true", "181, false"})
+    void limitsTheSnapshotInterval(int interval, boolean valid) {
+
+        var request = new MultiDayPopulationRequest(
+            10,
+            new PopulationRequest(1, 1, List.of("Java"), 1, null),
+            interval);
 
         try (var factory = Validation.buildDefaultValidatorFactory()) {
             assertThat(factory.getValidator().validate(request).isEmpty())

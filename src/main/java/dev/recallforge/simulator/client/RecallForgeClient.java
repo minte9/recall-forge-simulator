@@ -20,9 +20,11 @@ import dev.recallforge.simulator.dto.AdvanceByRequest;
 import dev.recallforge.simulator.dto.AdvanceToRequest;
 import dev.recallforge.simulator.dto.AnswerRequest;
 import dev.recallforge.simulator.dto.AnswerResponse;
+import dev.recallforge.simulator.dto.LearningDashboardResponse;
 import dev.recallforge.simulator.dto.ReviewQuestionResponse;
 import dev.recallforge.simulator.dto.ReviewQueueResponse;
 import dev.recallforge.simulator.dto.SimulationTimeResponse;
+import dev.recallforge.simulator.dto.TopicStateResponse;
 
 @Component
 public class RecallForgeClient {
@@ -173,6 +175,36 @@ public class RecallForgeClient {
             .uri("/api/dashboard")
             .retrieve()
             .body(Map.class);
+    }
+
+    public LearningDashboardResponse getLearningDashboard(
+            VirtualUserSession session,
+            String category) {
+
+        return session.getRestClient()
+            .get()
+            .uri(builder -> builder
+                .path("/api/dashboard")
+                .queryParam("category", category)
+                .queryParam("mode", "RECALL")
+                .build())
+            .retrieve()
+            .body(LearningDashboardResponse.class);
+    }
+
+    /** All the user's topics, whatever their category. */
+    public List<TopicStateResponse> getTopics(
+            VirtualUserSession session) {
+
+        return session.getRestClient()
+            .get()
+            .uri(builder -> builder
+                .path("/api/topics")
+                .queryParam("mode", "RECALL")
+                .build())
+            .retrieve()
+            .body(new ParameterizedTypeReference<
+                List<TopicStateResponse>>() {});
     }
 
     public void logout(VirtualUserSession session) {

@@ -14,7 +14,12 @@ public record MultiDayPopulationRequest(
 
     @NotNull
     @Valid
-    PopulationRequest population
+    PopulationRequest population,
+
+    /** Days between learning snapshots; 0 for only the first and last. */
+    @Min(0)
+    @Max(MAX_DAYS)
+    Integer snapshotIntervalDays
 
 ) {
 
@@ -23,6 +28,15 @@ public record MultiDayPopulationRequest(
 
     /** Users multiplied by days: the number of sessions in one run. */
     public static final int MAX_USER_DAYS = 1000;
+
+    public static final int DEFAULT_SNAPSHOT_INTERVAL_DAYS = 7;
+
+    public MultiDayPopulationRequest {
+
+        if (snapshotIntervalDays == null) {
+            snapshotIntervalDays = DEFAULT_SNAPSHOT_INTERVAL_DAYS;
+        }
+    }
 
     @AssertTrue(
         message = "A multi-day simulation supports at most "

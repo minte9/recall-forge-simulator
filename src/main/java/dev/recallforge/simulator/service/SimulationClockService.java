@@ -2,6 +2,7 @@ package dev.recallforge.simulator.service;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Optional;
 
 import org.slf4j.Logger;
@@ -106,8 +107,10 @@ public class SimulationClockService {
      * A clock reported as missing passes: RecallForge refused every learning
      * request without it, so no review got a wrong date, and the next advance
      * restores it. A clock silently back at real time does not pass.
+     *
+     * @return the date the clock is on, empty if it is missing
      */
-    public void verifyAfterSession(UserClock expected) {
+    public Optional<LocalDate> verifyAfterSession(UserClock expected) {
 
         Optional<SimulationTimeResponse> current =
             read(expected.virtualUserId());
@@ -119,7 +122,7 @@ public class SimulationClockService {
                 expected.virtualUserId()
             );
 
-            return;
+            return Optional.empty();
         }
 
         if (isBehind(current.get(), expected)) {
@@ -134,6 +137,9 @@ public class SimulationClockService {
         }
 
         requireNotAhead(current.get(), expected);
+
+        return Optional.of(
+            calendar.dateOf(current.get().simulatedTime()));
     }
 
     // After a timeout or conflict the clock itself tells what happened.

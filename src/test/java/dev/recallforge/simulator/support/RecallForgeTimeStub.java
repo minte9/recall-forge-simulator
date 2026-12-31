@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import com.jayway.jsonpath.JsonPath;
 import com.sun.net.httpserver.HttpExchange;
@@ -24,7 +25,9 @@ import com.sun.net.httpserver.HttpServer;
 /**
  * A RecallForge with simulated time: its clock rules, and enough scheduling
  * and daily limits to see learning move with the clock. Every review earns
- * 10 XP. The server handles one request at a time.
+ * 10 XP, a topic is mastered after three good reviews, and its memory score is
+ * its last score. Java and Git have the same number of topics; Git's IDs start
+ * at 1001. The server handles one request at a time.
  */
 public class RecallForgeTimeStub {
 
@@ -56,6 +59,9 @@ public class RecallForgeTimeStub {
         OffsetDateTime latestReview;
         final Map<Integer, LocalDate> dueDates = new HashMap<>();
         final Map<LocalDate, Integer> reviewsPerDay = new HashMap<>();
+        final Map<Integer, Double> scores = new HashMap<>();
+        final Map<Integer, Integer> streaks = new HashMap<>();
+        final Map<String, Integer> reviews = new HashMap<>();
     }
 
     public RecallForgeTimeStub() {
@@ -197,7 +203,12 @@ public class RecallForgeTimeStub {
             return new Response(200, "{\"virtualUserId\":\"" + id + "\"}");
         }
 
-        return answerLearning(sessionUser(exchange), request, body);
+        String query = exchange.getRequestURI().getQuery();
+        String category = query != null && query.contains("category=Git")
+            ? "Git" : "Java";
+
+        return answerLearning(
+            sessionUser(exchange), category, request, body);
     }
 
     private Response answerTime(String id, String request, String body) {
@@ -250,7 +261,7 @@ public class RecallForgeTimeStub {
     }
 
     private Response answerLearning(
-            User user, String request, String body) {
+            User user, String category, String request, String body) {
 
         if (user == null) {
             return new Response(401, null);
@@ -274,20 +285,25 @@ public class RecallForgeTimeStub {
         LocalDate today = now.toLocalDate();
         List<Integer> due = new ArrayList<>();
         user.dueDates.forEach((topic, date) -> {
-            if (!date.isAfter(today)) {
+            if (!date.isAfter(today) && categoryOf(topic).equals(category)) {
                 due.add(topic);
             }
         });
 
         return switch (request) {
             case "GET /api/starter-packs/rows" ->
-                new Response(200, "[[\"Java\"]]");
+                new Response(200, "[[\"Java\",\"Git\"]]");
             case "GET /api/starter-packs/topic-counts" ->
-                new Response(200, "{\"Java\":" + topicsPerUser + "}");
-            case "GET /api/dashboard" -> new Response(200, "{}");
-            case "POST /api/starter-packs/Java/import" -> {
-                for (int i = 1; i <= topicsPerUser; i++) {
-                    user.dueDates.put(i, today);
+                new Response(200, "{\"Java\":%1$d,\"Git\":%1$d}"
+                    .formatted(topicsPerUser));
+            case "GET /api/dashboard" ->
+                new Response(200, dashboard(user, category, today));
+            case "GET /api/topics" -> new Response(200, topics(user));
+            case "POST /api/starter-packs/Java/import",
+                 "POST /api/starter-packs/Git/import" -> {
+                int first = request.contains("Git") ? 1001 : 1;
+                for (int i = 0; i < topicsPerUser; i++) {
+                    user.dueDates.put(first + i, today);
                 }
                 yield new Response(204, null);
             }
@@ -314,6 +330,9 @@ public class RecallForgeTimeStub {
                     default -> 0.3;
                 };
                 int topic = JsonPath.read(body, "$.topicId");
+                user.scores.put(topic, score);
+                user.streaks.merge(topic, score > 0.7 ? 1 : 0, Integer::sum);
+                user.reviews.merge(categoryOf(topic), 1, Integer::sum);
                 user.dueDates.put(topic, today.plusDays(
                     score > 0.9 ? 14 : score > 0.7 ? 7 : 1));
 
@@ -328,6 +347,64 @@ public class RecallForgeTimeStub {
             }
             default -> new Response(404, null);
         };
+    }
+
+    private static String categoryOf(int topic) {
+        return topic > 1000 ? "Git" : "Java";
+    }
+
+    private static String dashboard(
+            User user, String category, LocalDate today) {
+
+        int total = 0;
+        int due = 0;
+        int retained = 0;
+        int mastered = 0;
+        int box3Plus = 0;
+
+        for (var entry : user.dueDates.entrySet()) {
+
+            int topic = entry.getKey();
+
+            if (!categoryOf(topic).equals(category)) {
+                continue;
+            }
+
+            total++;
+
+            if (!entry.getValue().isAfter(today)) {
+                due++;
+            } else if (user.scores.get(topic) > 0.7) {
+                retained++;
+                mastered += user.streaks.get(topic) >= 3 ? 1 : 0;
+                box3Plus += user.streaks.get(topic) >= 2 ? 1 : 0;
+            }
+        }
+
+        int streak = 0;
+        while (user.reviewsPerDay.containsKey(today.minusDays(streak))) {
+            streak++;
+        }
+
+        return """
+            {"dueNow":%d,"totalTopics":%d,"weakAreas":[],"reward":{
+             "streakDays":%d,"reviewedTopics":%d,"masteredTopics":%d,
+             "box3PlusTopics":%d,"xp":{"total":%d,"level":0}}}
+            """.formatted(due, total, streak, retained, mastered, box3Plus,
+                10 * user.reviews.getOrDefault(category, 0));
+    }
+
+    private static String topics(User user) {
+
+        return user.dueDates.entrySet().stream()
+            .map(entry -> """
+                {"id":%d,"title":"Topic","memoryScore":%s,
+                 "nextReviewAt":"%sT00:00:00Z","reviewStreak":0}
+                """.formatted(
+                    entry.getKey(),
+                    user.scores.getOrDefault(entry.getKey(), 0.6),
+                    entry.getValue()))
+            .collect(Collectors.joining(",", "[", "]"));
     }
 
     private User sessionUser(HttpExchange exchange) {

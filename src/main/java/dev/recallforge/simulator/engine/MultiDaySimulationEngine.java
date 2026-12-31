@@ -24,10 +24,13 @@ import dev.recallforge.simulator.model.AbortReason;
 import dev.recallforge.simulator.model.MultiDayStatus;
 import dev.recallforge.simulator.model.UserClock;
 import dev.recallforge.simulator.model.VirtualUserProfile;
+import dev.recallforge.simulator.service.LearningSnapshotService;
+import dev.recallforge.simulator.service.LearningTracker;
 import dev.recallforge.simulator.service.PopulationInitializationService;
 import dev.recallforge.simulator.service.SimulationAbortedException;
 import dev.recallforge.simulator.service.SimulationCalendar;
 import dev.recallforge.simulator.service.SimulationClockService;
+import dev.recallforge.simulator.statistics.LearningStatisticsAggregator;
 import dev.recallforge.simulator.statistics.MultiDayStatisticsAggregator;
 
 /**
@@ -37,6 +40,10 @@ import dev.recallforge.simulator.statistics.MultiDayStatisticsAggregator;
  *
  * A failed session only affects that user and day. When RecallForge or a clock
  * can't be relied on, the whole run stops and returns what it has.
+ *
+ * Learning snapshots are read before day one and after the sessions of the
+ * scheduled days. They never move a clock, and their time is left out of the
+ * execution statistics.
  */
 @Service
 public class MultiDaySimulationEngine {
@@ -51,6 +58,8 @@ public class MultiDaySimulationEngine {
     private final SimulationClockService clockService;
     private final SimulationCalendar calendar;
     private final MultiDayStatisticsAggregator statisticsAggregator;
+    private final LearningSnapshotService snapshotService;
+    private final LearningStatisticsAggregator learningAggregator;
 
     public MultiDaySimulationEngine(
             PopulationGenerator populationGenerator,
@@ -59,7 +68,9 @@ public class MultiDaySimulationEngine {
             PopulationSimulationEngine populationSimulationEngine,
             SimulationClockService clockService,
             SimulationCalendar calendar,
-            MultiDayStatisticsAggregator statisticsAggregator) {
+            MultiDayStatisticsAggregator statisticsAggregator,
+            LearningSnapshotService snapshotService,
+            LearningStatisticsAggregator learningAggregator) {
 
         this.populationGenerator = populationGenerator;
         this.populationInitializationService =
@@ -68,6 +79,8 @@ public class MultiDaySimulationEngine {
         this.clockService = clockService;
         this.calendar = calendar;
         this.statisticsAggregator = statisticsAggregator;
+        this.snapshotService = snapshotService;
+        this.learningAggregator = learningAggregator;
     }
 
     public MultiDaySimulationResult run(
@@ -88,6 +101,12 @@ public class MultiDaySimulationEngine {
 
         List<ExcludedUser> excludedUsers = new ArrayList<>();
         List<DailyStatistics> days = new ArrayList<>();
+
+        LearningTracker learning = new LearningTracker(
+            snapshotService,
+            request.days(),
+            request.snapshotIntervalDays()
+        );
 
         long simulationStartedAt = System.nanoTime();
 
@@ -110,13 +129,17 @@ public class MultiDaySimulationEngine {
                 ))
                 .plusDays(1);
 
+            learning.start(clocks.keySet());
+            takeInitialSnapshot(firstDate.minusDays(1), clocks, learning);
+
             for (int day = 1; day <= request.days(); day++) {
 
                 runDay(
                     day,
                     firstDate.plusDays(day - 1),
                     clocks,
-                    days
+                    days,
+                    learning
                 );
 
                 completedDays++;
@@ -137,20 +160,22 @@ public class MultiDaySimulationEngine {
         MultiDayStatistics statistics =
             statisticsAggregator.aggregate(
                 days,
-                elapsedMs(simulationStartedAt)
+                elapsedMs(simulationStartedAt) - learning.collectionMs()
             );
 
         long totalDurationMs = elapsedMs(startedAt);
 
         log.info(
             "Multi-day simulation finished: Days={}/{} Sessions={} "
-                + "Failed={} Reviews={} AverageScore={} Duration={}ms",
+                + "Failed={} Reviews={} AverageScore={} "
+                + "Snapshots={}ms Duration={}ms",
             completedDays,
             request.days(),
             statistics.sessionsAttempted(),
             statistics.failedSessions(),
             statistics.completedReviews(),
             statistics.averageScore(),
+            learning.collectionMs(),
             totalDurationMs
         );
 
@@ -170,6 +195,11 @@ public class MultiDaySimulationEngine {
             excludedUsers,
             statistics,
             days,
+            learningAggregator.aggregate(
+                learning,
+                statistics.durationMs(),
+                totalDurationMs
+            ),
             totalDurationMs
         );
     }
@@ -204,14 +234,34 @@ public class MultiDaySimulationEngine {
         return clocks;
     }
 
+    // Still at real time, on the day before the first session.
+    private void takeInitialSnapshot(
+            LocalDate date,
+            Map<VirtualUserProfile, UserClock> clocks,
+            LearningTracker learning) {
+
+        learning.startRound(0, date);
+
+        clocks.forEach((user, clock) -> learning.snapshot(
+            user,
+            () -> clockService.verifyAfterSession(clock)
+        ));
+    }
+
     // Updates the clocks, and records the day even if it is cut short.
     private void runDay(
             int day,
             LocalDate date,
             Map<VirtualUserProfile, UserClock> clocks,
-            List<DailyStatistics> days) {
+            List<DailyStatistics> days,
+            LearningTracker learning) {
 
         long startedAt = System.nanoTime();
+        long snapshotMsBefore = learning.collectionMs();
+
+        if (learning.isScheduled(day)) {
+            learning.startRound(day, date);
+        }
 
         Instant sessionStart = calendar.sessionStart(date);
 
@@ -233,14 +283,25 @@ public class MultiDaySimulationEngine {
                     clockRecoveries++;
                 }
 
-                sessions.add(
-                    populationSimulationEngine
-                        .simulateUser(entry.getKey())
-                        .simulation()
-                );
+                VirtualUserProfile user = entry.getKey();
+
+                SimulationResult session = populationSimulationEngine
+                    .simulateUser(user)
+                    .simulation();
+
+                sessions.add(session);
+                learning.addSession(user, session, date);
 
                 // Also tells a user's failed session from an outage.
-                clockService.verifyAfterSession(advancement.clock());
+                if (learning.isScheduled(day)) {
+                    learning.snapshot(
+                        user,
+                        () -> clockService.verifyAfterSession(
+                            advancement.clock())
+                    );
+                } else {
+                    clockService.verifyAfterSession(advancement.clock());
+                }
             }
 
         } finally {
@@ -252,6 +313,7 @@ public class MultiDaySimulationEngine {
                     sessions,
                     clockRecoveries,
                     elapsedMs(startedAt)
+                        - (learning.collectionMs() - snapshotMsBefore)
                 );
 
             days.add(statistics);

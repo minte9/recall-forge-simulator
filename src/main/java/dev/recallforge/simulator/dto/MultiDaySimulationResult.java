@@ -29,6 +29,8 @@ public record MultiDaySimulationResult(
     MultiDayStatistics statistics,
     List<DailyStatistics> days,
 
+    LearningProgression learning,
+
     long totalDurationMs
 
 ) {

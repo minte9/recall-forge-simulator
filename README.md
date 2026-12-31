@@ -144,7 +144,8 @@ curl -X POST http://localhost:9191/api/simulator/population/run-multi-day \
   -o population-multi-day.json
 ```
 
-See [Multi-day simulations](#multi-day-simulations) for the rules.
+See [Multi-day simulations](#multi-day-simulations) for the rules and
+[Learning statistics](#learning-statistics) for the results.
 
 Check progress, then verify the saved single-day result:
 
@@ -197,6 +198,101 @@ RecallForge keeps clocks in memory. If it restarts between sessions, the
 simulator restores them and counts it in `clockRecoveries`. If a session may
 have run on a reset clock, the run stops, because its reviews may have the wrong
 date.
+
+## Learning statistics
+
+The multi-day result has a `learning` section with the learning state of the
+whole population and of each learner profile over time.
+
+- Snapshots are taken before day one (day 0), every `snapshotIntervalDays` days
+  (optional, next to `days`; default 7, `0` for none in between) and after the
+  last day. They follow the user's session of that day and never move a clock.
+- Each one is a login of its own with one dashboard request per category and one
+  topics request.
+- `comparison` goes from the initial snapshot to the latest one that reached
+  every user, and covers only users that are in both (`matchedUsers`). All
+  profiles use the same two dates.
+- A snapshot that fails is listed in `failures` and leaves that user out of that
+  day's figures. The run goes on, unless the clock check after it fails: that
+  aborts the run as usual.
+- Snapshot `status`: `COMPLETE`, `PARTIAL` (some users failed), `FAILED` (all
+  did) or `INTERRUPTED` (the run stopped first). `latestIsFinal` is `false`
+  when the comparison doesn't reach the last day.
+
+A value that can't be calculated is `null`, not 0. `users`, `totalTopics`,
+`observedReviewedTopics`, `topicsWithObservedInterval` and `completedReviews`
+are the numbers behind the averages.
+
+From RecallForge:
+
+| Field | Meaning |
+|-------|---------|
+| `masteredTopics`, `masteryPercentage` | RecallForge's mastery rule; percentage of total topics |
+| `almostMasteredTopics` | One good review short of mastery; leaves out the mastered ones |
+| `retainedTopics` | RecallForge's `reviewedTopics`: good memory score and not due now. Not the number of topics ever reviewed |
+| `overallTopicRetentionRate` | Retained / total topics |
+| `dueTopics` | Due now, new topics included |
+| `averageMemoryScore` | Per topic. Topics without answers keep the default score of 0.6 |
+| `averageStreakDays` | Per user, using the longest category streak |
+| `totalXp` | Sum of the user's categories, with any XP from before the run |
+
+Observed by the simulator, from the answers it got back:
+
+| Field | Meaning |
+|-------|---------|
+| `observedReviewedTopics` | Different topics answered |
+| `topicCoverage` | Observed reviewed / total topics |
+| `reviewedTopicRetentionRate` | Retained / observed reviewed topics; `null` if the review history is incomplete |
+| `reviewRepetitionRatio` | Completed reviews / observed reviewed topics |
+| `averageObservedTopicMemoryScore` | Memory score of the observed topics only |
+| `averageAnswerScore` | Per completed review |
+| `latestObservedIntervalDays` | Days -> topics, see below |
+
+If RecallForge saves an answer but the response is lost, the simulator doesn't
+see that review. Observed counts are therefore lower bounds, a topic without an
+observed review may still have been reviewed, and `reviewRepetitionRatio` can be
+off. Reviews from before the run aren't observed either, so use new user IDs.
+
+`usersWithIncompleteHistory` counts the users this concerns: those with a failed
+session (`usersWithFailedSessions`), or with an unobserved topic that is not due
+or has another memory score than the other unobserved ones, which only a review
+changes. With even one such user, `reviewedTopicRetentionRate` of the population
+and of that user's profile is `null`, as it could be too high.
+`overallTopicRetentionRate` doesn't depend on observed reviews and stays
+available. Both rates go from 0 to 1.
+
+Undetected: reviews from before the run that left every unobserved topic due
+with the same score.
+
+`latestObservedIntervalDays` is the interval RecallForge chose at each topic's
+latest observed review: from that review's date to the next one's. It is not
+the time left until the next review, which gets shorter every day.
+
+`timing` separates the learning time from the time spent on snapshots, and
+gives the second as a percentage of the first. The execution statistics leave
+snapshot time out.
+
+### Reading a 30-day run
+
+These follow from RecallForge's rules and are not simulator errors:
+
+- `EXPERT` users reach no mastery. It takes three good reviews, and after
+  perfect answers those are 14 and then 25 days apart: day 40 at the earliest.
+  They show up as almost mastered instead.
+- `EXPERT` streaks can be 0 at the end. With 129 topics everything is reviewed
+  twice by day 21, nothing is due afterwards, and a streak needs a review
+  today or yesterday.
+- `BEGINNER` users keep answering the same 5 topics. Weak answers are due again
+  the next day, and RecallForge puts reviewed topics before new ones. Their
+  `averageMemoryScore` mostly shows the default score of the other topics; use
+  `averageObservedTopicMemoryScore`.
+
+See [Business logic concerns](docs/business-logic-concerns.md) for the rules
+behind this, and
+[the reference run](reports/phase-06/20-users-30-days.md) for the figures.
+
+Compare profiles on several figures, or run for more days, before calling one
+better than another.
 
 ## Tests
 

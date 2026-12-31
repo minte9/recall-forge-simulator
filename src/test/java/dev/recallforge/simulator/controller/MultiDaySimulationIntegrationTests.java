@@ -189,8 +189,9 @@ class MultiDaySimulationIntegrationTests {
 
         int[] logouts = {0};
         RECALLFORGE.onRequest(request -> {
-            // The first two are the initialization's.
-            if (request.equals("POST /logout") && ++logouts[0] == 4) {
+            // Two for the initialization and two for its snapshots come
+            // before the two sessions of day one.
+            if (request.equals("POST /logout") && ++logouts[0] == 6) {
                 RECALLFORGE.loseClocks();
             }
             return Fault.NONE;
@@ -212,7 +213,8 @@ class MultiDaySimulationIntegrationTests {
 
         int[] logins = {0};
         RECALLFORGE.onRequest(request -> {
-            if (request.equals(LOGIN) && ++logins[0] == 3) {
+            // The first session, after initialization and snapshots.
+            if (request.equals(LOGIN) && ++logins[0] == 5) {
                 RECALLFORGE.loseClocks();
             }
             return Fault.NONE;
