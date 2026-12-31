@@ -127,7 +127,8 @@ public class PopulationSimulationEngine {
         );
     }
 
-    private UserSimulationResult simulateUser(
+    /** One learning session, using the user's profile. */
+    public UserSimulationResult simulateUser(
             VirtualUserProfile user) {
 
         String category = selectCategory(user);

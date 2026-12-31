@@ -1,7 +1,7 @@
 services:
   simulator:
     build: .
-    image: minte9/recallforge-simulator:${APP_VERSION:-0.1.0}
+    image: minte9/recallforge-simulator:${APP_VERSION:-0.6.0}
     container_name: recallforge-simulator
     restart: unless-stopped
 
@@ -11,6 +11,8 @@ services:
     environment:
       RECALLFORGE_BASE_URL: http://recallforge-app:9090
       APP_SIMULATION_SECRET: ${APP_SIMULATION_SECRET}
+      RECALLFORGE_TIME_ZONE: ${RECALLFORGE_TIME_ZONE:-UTC}
+      SIMULATOR_SESSION_TIME: ${SIMULATOR_SESSION_TIME:-09:00}
 
     networks:
       - recallforge-lab

@@ -4,6 +4,7 @@ import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.List;
 
@@ -15,10 +16,13 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.core.ParameterizedTypeReference;
 
+import dev.recallforge.simulator.dto.AdvanceByRequest;
+import dev.recallforge.simulator.dto.AdvanceToRequest;
 import dev.recallforge.simulator.dto.AnswerRequest;
 import dev.recallforge.simulator.dto.AnswerResponse;
 import dev.recallforge.simulator.dto.ReviewQuestionResponse;
 import dev.recallforge.simulator.dto.ReviewQueueResponse;
+import dev.recallforge.simulator.dto.SimulationTimeResponse;
 
 @Component
 public class RecallForgeClient {
@@ -84,6 +88,45 @@ public class RecallForgeClient {
             .body(Map.of("virtualUserId", virtualUserId))
             .retrieve()
             .body(Map.class);
+    }
+
+    /** 409 if the user's clock was lost and has to be set again. */
+    public SimulationTimeResponse getTime(String virtualUserId) {
+
+        return restClient.get()
+            .uri("/api/simulation/time/{id}", virtualUserId)
+            .header("X-Simulation-Secret", simulationSecret)
+            .retrieve()
+            .body(SimulationTimeResponse.class);
+    }
+
+    /** 409 if the clock is already past the target. */
+    public SimulationTimeResponse advanceTimeTo(
+            String virtualUserId,
+            Instant target) {
+
+        return restClient.post()
+            .uri("/api/simulation/time/{id}/advance-to", virtualUserId)
+            .header("X-Simulation-Secret", simulationSecret)
+            .body(new AdvanceToRequest(target))
+            .retrieve()
+            .body(SimulationTimeResponse.class);
+    }
+
+    /**
+     * Not idempotent: after a timeout, read the clock instead of retrying.
+     * Prefer {@link #advanceTimeTo} for calendar days.
+     */
+    public SimulationTimeResponse advanceTimeBy(
+            String virtualUserId,
+            Duration duration) {
+
+        return restClient.post()
+            .uri("/api/simulation/time/{id}/advance-by", virtualUserId)
+            .header("X-Simulation-Secret", simulationSecret)
+            .body(new AdvanceByRequest(duration))
+            .retrieve()
+            .body(SimulationTimeResponse.class);
     }
 
     public VirtualUserSession login(String virtualUserId) {

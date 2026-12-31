@@ -45,6 +45,8 @@ A population run gives each user a learner profile:
 |-------------------------|-------------------------|--------------------------------------|
 | `RECALLFORGE_BASE_URL`  | `http://localhost:9090` | RecallForge address                  |
 | `APP_SIMULATION_SECRET` | empty                   | Secret shared with RecallForge       |
+| `RECALLFORGE_TIME_ZONE` | `UTC`                   | Timezone RecallForge runs in         |
+| `SIMULATOR_SESSION_TIME` | `09:00`                | Local time of multi-day sessions     |
 
 Docker Compose reads the secret from `.env`, which must never be committed. It
 sets the base URL to `http://recallforge-app:9090`.
@@ -52,6 +54,20 @@ sets the base URL to `http://recallforge-app:9090`.
 ## Run
 
 Locally, with `APP_SIMULATION_SECRET` exported in your shell:
+
+```sh
+read -rsp "Simulation secret: " APP_SIMULATION_SECRET
+echo
+
+export APP_SIMULATION_SECRET
+echo "Secret length: ${#APP_SIMULATION_SECRET}"
+```
+
+```sh
+curl -sS \
+  http://localhost:9090/api/simulation/time/virtual-user-18000 \
+  -H "X-Simulation-Secret: $APP_SIMULATION_SECRET"
+```
 
 ```sh
 ./gradlew bootRun
@@ -110,7 +126,27 @@ must be a non-empty RecallForge starter pack. The request returns when the whole
 run is finished. Only one population can run at a time; a second request gets
 `409 Conflict`.
 
-Check progress, then verify the saved result:
+Simulate several days, one session per user and day:
+
+```sh
+curl -X POST http://localhost:9191/api/simulator/population/run-multi-day \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "days": 10,
+    "population": {
+      "userCount": 2,
+      "startUserId": 20000,
+      "categories": ["Java"],
+      "categoriesPerUser": 1,
+      "distribution": {"expert": 50, "regular": 0, "beginner": 50, "typical": 0}
+    }
+  }' \
+  -o population-multi-day.json
+```
+
+See [Multi-day simulations](#multi-day-simulations) for the rules.
+
+Check progress, then verify the saved single-day result:
 
 ```sh
 curl http://localhost:9191/api/simulator/population/status
@@ -127,6 +163,7 @@ curl http://localhost:9191/api/simulator/population/status
 | POST   | `/api/simulator/test-review/{virtualUserId}` | Answer one review, with full details    |
 | POST   | `/api/simulator/run/{virtualUserId}`         | Run a simulation for one user           |
 | POST   | `/api/simulator/population/run`              | Initialize and simulate many users      |
+| POST   | `/api/simulator/population/run-multi-day`    | Simulate many users over several days   |
 | GET    | `/api/simulator/population/status`           | Show whether a population is running    |
 
 `test-review` takes the optional query parameters `category` (default `Java`)
@@ -135,6 +172,31 @@ and `strategy` (default `GOOD`).
 A simulation ends with one of these statuses: `COMPLETED`, `NO_REVIEWS_DUE`,
 `DAILY_LIMIT_REACHED`, `DAILY_QUESTION_LIMIT_REACHED`, `PRACTICE_REQUIRED` or
 `FAILED`.
+
+## Multi-day simulations
+
+RecallForge gives each virtual user a clock that can only move forward. The
+simulator advances it before each session, so RecallForge's own scheduling,
+daily limits and rewards run on simulated days.
+
+- Users are created and import their starter packs once, at real time. Day one
+  is the next calendar day; every session starts at `SIMULATOR_SESSION_TIME`.
+- Days and users run one after the other.
+- Use new user IDs for each run. Users whose clock is already ahead are listed
+  in `excludedUsers`.
+- Limits: 100 users, 180 days, and 1,000 users multiplied by days.
+- `RECALLFORGE_TIME_ZONE` must be the timezone RecallForge runs in. A run stops
+  if the UTC offsets differ, but zones that share an offset look the same.
+
+A `FAILED` session only counts for that user and day. The whole run stops, with
+`status` `ABORTED`, an `abortReason` and the results so far, when RecallForge is
+unavailable or a clock can't be trusted. Both cases return HTTP 200, so check
+`status`.
+
+RecallForge keeps clocks in memory. If it restarts between sessions, the
+simulator restores them and counts it in `clockRecoveries`. If a session may
+have run on a reset clock, the run stops, because its reviews may have the wrong
+date.
 
 ## Tests
 

@@ -10,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import dev.recallforge.simulator.dto.PopulationRequest;
 import dev.recallforge.simulator.dto.PopulationSimulationResult;
+import dev.recallforge.simulator.engine.MultiDaySimulationEngine;
 import dev.recallforge.simulator.engine.PopulationSimulationEngine;
 import dev.recallforge.simulator.service.PopulationExecutionGuard;
 
@@ -20,6 +21,8 @@ class PopulationSimulationControllerTest {
 
     private PopulationSimulationEngine engine;
 
+    private MultiDaySimulationEngine multiDayEngine;
+
     private PopulationExecutionGuard guard;
 
     private PopulationSimulationController controller;
@@ -29,10 +32,13 @@ class PopulationSimulationControllerTest {
 
         engine = mock(PopulationSimulationEngine.class);
 
+        multiDayEngine = mock(MultiDaySimulationEngine.class);
+
         guard = new PopulationExecutionGuard();
 
         controller = new PopulationSimulationController(
             engine,
+            multiDayEngine,
             guard
         );
     }
