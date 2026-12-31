@@ -311,3 +311,57 @@ RUN_INTEGRATION_TESTS=true ./gradlew test --offline
 ```
 
 It creates `virtual-user-5100` and `virtual-user-5101` in that instance.
+
+## Clock recovery tests
+
+These restart a real RecallForge container and check what happens to the
+virtual users' clocks. They need `docker`, `curl`, `jq`, and the RecallForge,
+PostgreSQL and simulator containers running on the same machine, with mock AI
+enabled.
+
+> **Warning:** restarting RecallForge clears the in-memory clocks of **all**
+> virtual users. The scripts ask you to type the container name first;
+> `--confirm-restart` skips the question. PostgreSQL is never restarted.
+
+```sh
+# 07A: lose a clock in a restart and restore it
+./scripts/test-clock-recovery.sh --user-id 46000
+
+# 07B: restart during a multi-day simulation (4 users, 20 days)
+./scripts/test-restart-during-simulation.sh --mode live --start-user-id 47000
+./scripts/test-restart-during-simulation.sh --mode paused --start-user-id 47100
+```
+
+Each takes about a minute. Every run needs unused user IDs, and creates those
+users. `--users`, `--days`, `--trigger-day` (restart once this day has reviews),
+`--category` and `--timeout` change the 07B run.
+
+The scripts don't read `.env`: requests that need the simulation secret run
+inside the RecallForge container. The database is only read.
+
+### Reading the result
+
+Whether the test passed and whether the simulation completed are two things:
+
+| `validation` | Exit code | Meaning |
+|--------------|-----------|---------|
+| `PASSED` | 0 | All checks passed; for 07B, see `simulation.outcome` |
+| `FAILED` | 1 | A check failed, or the test couldn't go on |
+| `INCONCLUSIVE` | 2 | A precondition failed, or the simulation never met the restart |
+| `ERROR` | other | The script stopped unexpectedly |
+
+| `simulation.outcome` (07B) | Meaning |
+|----------------------------|---------|
+| `RECOVERED` | Clocks were restored and all days completed. Sessions may have failed, see `failedSessions` |
+| `SAFE_ABORT` | The simulation stopped without completing. Valid under the current policy, but **not** a recovery |
+
+In `live` mode expect `SAFE_ABORT`: the simulator doesn't wait for RecallForge
+to come back. `paused` mode pauses the simulator during the restart, so that it
+only meets the lost clocks and not the downtime. Its `RECOVERED` does not show
+that a live outage is survived.
+
+The simulator is unpaused however the script ends. If the whole machine went
+down, run `docker unpause recallforge-simulator`.
+
+Reports are saved as JSON in `reports/recovery/`, which Git ignores. See
+[the findings](docs/recovery-findings.md) for results and limitations.

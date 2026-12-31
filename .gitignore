@@ -41,3 +41,6 @@ out/
 simulator-cookies.txt
 population-*.json
 simulation-*.json
+
+# Clock recovery test reports
+reports/recovery/
