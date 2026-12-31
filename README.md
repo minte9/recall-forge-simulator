@@ -365,3 +365,35 @@ down, run `docker unpause recallforge-simulator`.
 
 Reports are saved as JSON in `reports/recovery/`, which Git ignores. See
 [the findings](docs/recovery-findings.md) for results and limitations.
+
+
+## Tunel
+
+Run this command on your laptop, not on the OptiPlex:
+
+```sh
+ssh -N -L 19090:127.0.0.1:9090 -L 19191:127.0.0.1:9191 optiplex
+```
+
+This opens both SSH tunnels:
+
+Application	Laptop URL 
+
+RecallForge	http://localhost:19090  
+
+Simulator	http://localhost:19191
+ 
+Keep the terminal open while using the applications.
+
+- -N — establishes the tunnel without opening a remote shell.
+- -L — forwards a local port to the corresponding OptiPlex port.
+
+To verify connectivity from another laptop terminal:
+
+curl -I http://localhost:19090/login
+
+curl -sS http://localhost:19191/api/simulator/connection
+
+
+To close both tunnels, press Ctrl+C. 
+No firewall changes are required. This assumes your existing optiplex SSH alias is still configured.
