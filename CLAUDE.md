@@ -28,3 +28,5 @@ inventing new conventions.
 
 - Never commit or print `.env` or the simulation secret.
 - Do not add dependencies without approval.
+- After merging a task branch into `main`, delete the local branch with
+  `git branch -d` (never `-D`).
