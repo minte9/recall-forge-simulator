@@ -72,6 +72,15 @@ public class PopulationSimulationController {
 
         checkConcurrency(request.population());
 
+        if (request.population().concurrency() > 1) {
+
+            log.warn(
+                "Concurrency {} requested, but multi-day users are still "
+                    + "simulated one after the other",
+                request.population().concurrency()
+            );
+        }
+
         return runExclusively(
             () -> multiDaySimulationEngine.run(request)
         );
@@ -87,15 +96,6 @@ public class PopulationSimulationController {
             throw new ResponseStatusException(
                 HttpStatus.BAD_REQUEST,
                 "Concurrency cannot exceed " + maximum
-            );
-        }
-
-        if (concurrency > 1) {
-
-            log.warn(
-                "Concurrency {} requested, but users are still "
-                    + "simulated one after the other",
-                concurrency
             );
         }
     }

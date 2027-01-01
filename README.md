@@ -186,8 +186,26 @@ Both population endpoints take two optional fields, next to `userCount`. The
 | `concurrency` | 1 | Users to simulate at the same time, up to `SIMULATOR_MAX_CONCURRENCY`; otherwise `400 Bad Request` |
 | `seed` | none | Whole number that makes the simulator's random choices repeatable |
 
-**Concurrency has no effect yet.** Users still run one after the other, so
-`effectiveConcurrency` is always 1, whatever `requestedConcurrency` says.
+### Concurrency
+
+`population/run` first initializes all users, then runs one session for each.
+Both phases work on up to `concurrency` users at the same time; the requests of
+one user always stay in sequence. Results are in the order of the user IDs.
+**Multi-day runs still simulate users one after the other**, whatever was
+requested.
+
+| `execution` field | Meaning |
+|-------------------|---------|
+| `requestedConcurrency` | As in the request |
+| `initializationConcurrency` | Workers of the initialization: never more than there are users |
+| `effectiveConcurrency` | Workers of the review sessions: never more than there are initialized users, 0 if no session ran |
+
+These are capacities, not measurements. They say how many users could be worked
+on at once; the peak that was really reached is not measured and can be lower,
+for example when sessions are very short.
+
+A user that fails doesn't stop the others. Requests that may have been carried
+out, such as an answer whose response was lost, are never sent again.
 
 ### Seeds
 

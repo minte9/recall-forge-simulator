@@ -1,10 +1,13 @@
 package dev.recallforge.simulator.service;
 
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import dev.recallforge.simulator.dto.UserInitializationResult;
 import dev.recallforge.simulator.model.InitializationStatus;
 import dev.recallforge.simulator.model.LearnerProfile;
 import dev.recallforge.simulator.model.VirtualUserProfile;
@@ -28,7 +31,8 @@ class PopulationInitializationServiceTest {
 
         populationInitializationService =
             new PopulationInitializationService(
-                learningInitializationService
+                learningInitializationService,
+                new PopulationTaskRunner()
             );
     }
 
@@ -145,6 +149,36 @@ class PopulationInitializationServiceTest {
             user -> user.virtualUserId()
                 .equals("virtual-user-1001")
         ));
+    }
+
+    /** Every user is being initialized before the first one can finish. */
+    @Test
+    void shouldInitializeUsersSimultaneouslyAndKeepTheirOrder() {
+
+        var allStarted = new CyclicBarrier(3);
+
+        when(learningInitializationService.initialize(any(), any()))
+            .thenAnswer(call -> {
+                allStarted.await(10, TimeUnit.SECONDS);
+                if (call.getArgument(0).equals("virtual-user-1000")) {
+                    throw new IllegalStateException("Broken");
+                }
+                return null;
+            });
+
+        var population = createPopulation();
+        var result =
+            populationInitializationService.initialize(population, 3);
+
+        assertEquals(
+            population,
+            result.users().stream()
+                .map(UserInitializationResult::user).toList());
+        assertEquals(
+            List.of("virtual-user-1001", "virtual-user-1002"),
+            result.successfulUsers().stream()
+                .map(VirtualUserProfile::virtualUserId).toList());
+        assertEquals(1, result.failedUsers());
     }
 
     @Test

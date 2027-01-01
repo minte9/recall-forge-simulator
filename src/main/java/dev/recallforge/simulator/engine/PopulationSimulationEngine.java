@@ -1,9 +1,9 @@
 package dev.recallforge.simulator.engine;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,8 +20,11 @@ import dev.recallforge.simulator.dto.PopulationStatistics;
 import dev.recallforge.simulator.generator.ExperimentRandom;
 import dev.recallforge.simulator.generator.ExperimentRandom.SessionRandom;
 import dev.recallforge.simulator.generator.PopulationGenerator;
+import dev.recallforge.simulator.model.SimulationStatus;
 import dev.recallforge.simulator.model.VirtualUserProfile;
 import dev.recallforge.simulator.service.PopulationInitializationService;
+import dev.recallforge.simulator.service.PopulationTaskRunner;
+import dev.recallforge.simulator.service.PopulationTaskRunner.TaskResult;
 import dev.recallforge.simulator.service.VirtualUserGuard;
 import dev.recallforge.simulator.statistics.PopulationStatisticsAggregator;
 
@@ -38,6 +41,7 @@ public class PopulationSimulationEngine {
     private final SimulationEngine simulationEngine;
     private final PopulationStatisticsAggregator statisticsAggregator;
     private final VirtualUserGuard virtualUserGuard;
+    private final PopulationTaskRunner taskRunner;
 
     public PopulationSimulationEngine(
             PopulationGenerator populationGenerator,
@@ -45,7 +49,8 @@ public class PopulationSimulationEngine {
                 populationInitializationService,
             SimulationEngine simulationEngine,
             PopulationStatisticsAggregator statisticsAggregator,
-            VirtualUserGuard virtualUserGuard) {
+            VirtualUserGuard virtualUserGuard,
+            PopulationTaskRunner taskRunner) {
 
         this.populationGenerator = populationGenerator;
 
@@ -57,17 +62,27 @@ public class PopulationSimulationEngine {
         this.statisticsAggregator = statisticsAggregator;
 
         this.virtualUserGuard = virtualUserGuard;
+
+        this.taskRunner = taskRunner;
     }
 
-    /** Keeps its users reserved until it returns, or throws. */
+    /**
+     * Initializes all users, then runs one session for each. In both phases up
+     * to the requested number of users run at the same time, but never two
+     * operations of the same user.
+     *
+     * Keeps its users reserved until it returns, or throws; by then none of
+     * them is in use anymore.
+     */
     public PopulationSimulationResult run(
             PopulationRequest request) {
 
         long startedAt = System.nanoTime();
 
         log.info(
-            "Starting population simulation: {} users",
-            request.userCount()
+            "Starting population simulation: {} users, concurrency {}",
+            request.userCount(),
+            request.concurrency()
         );
 
         List<VirtualUserProfile> population =
@@ -92,7 +107,8 @@ public class PopulationSimulationEngine {
 
         var initialization =
             populationInitializationService.initialize(
-                population
+                population,
+                request.concurrency()
             );
 
         List<VirtualUserProfile> initializedUsers =
@@ -100,24 +116,22 @@ public class PopulationSimulationEngine {
 
         long simulationStartedAt = System.nanoTime();
 
-        List<UserSimulationResult> simulations =
-            new ArrayList<>(initializedUsers.size());
+        AtomicInteger completed = new AtomicInteger();
 
-        for (VirtualUserProfile user : initializedUsers) {
-
-            UserSimulationResult result =
-                simulateUser(user, random.of(user, 1));
-
-            simulations.add(result);
-
-            log.info(
-                "Population progress: {}/{} User={} Status={}",
-                simulations.size(),
-                initializedUsers.size(),
-                user.virtualUserId(),
-                result.simulation().status()
-            );
-        }
+        List<UserSimulationResult> simulations = taskRunner.run(
+            initializedUsers,
+            request.concurrency(),
+            // The random numbers have to be taken on the worker's thread.
+            user -> simulateUser(user, random.of(user, 1)),
+            result -> logProgress(
+                initializedUsers, result, completed.incrementAndGet())
+        ).stream()
+            .map(result -> result.isFailed()
+                ? failedSession(
+                    initializedUsers.get(result.index()),
+                    result.failure())
+                : result.value())
+            .toList();
 
         long simulationDurationMs =
             elapsedMs(simulationStartedAt);
@@ -151,7 +165,67 @@ public class PopulationSimulationEngine {
             simulations,
             simulationDurationMs,
             totalDurationMs,
-            ExecutionInfo.sequential(request)
+            new ExecutionInfo(
+                request.concurrency(),
+                PopulationTaskRunner.workers(
+                    request.concurrency(), population.size()),
+                PopulationTaskRunner.workers(
+                    request.concurrency(), initializedUsers.size()),
+                request.seed()
+            )
+        );
+    }
+
+    private void logProgress(
+            List<VirtualUserProfile> users,
+            TaskResult<UserSimulationResult> result,
+            int completed) {
+
+        String virtualUserId = users.get(result.index()).virtualUserId();
+
+        if (result.isFailed()) {
+            log.error(
+                "Session failed unexpectedly for user {}",
+                virtualUserId,
+                result.failure()
+            );
+        }
+
+        log.info(
+            "Population progress: {}/{} User={} Status={}",
+            completed,
+            users.size(),
+            virtualUserId,
+            result.isFailed()
+                ? SimulationStatus.FAILED
+                : result.value().simulation().status()
+        );
+    }
+
+    // For an exception the session didn't handle itself, so nothing is known
+    // about its category, queue or reviews.
+    private UserSimulationResult failedSession(
+            VirtualUserProfile user,
+            Exception exception) {
+
+        return new UserSimulationResult(
+            user,
+            new SimulationResult(
+                user.virtualUserId(),
+                null,
+                user.answerStrategy(),
+                user.reviewsPerSession(),
+                0,
+                -1,
+                -1,
+                0.0,
+                0,
+                0,
+                SimulationStatus.FAILED,
+                "Simulation interrupted: "
+                    + exception.getClass().getSimpleName(),
+                List.of()
+            )
         );
     }
 

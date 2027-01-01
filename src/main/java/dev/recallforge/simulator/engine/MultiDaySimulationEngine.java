@@ -229,7 +229,10 @@ public class MultiDaySimulationEngine {
                 totalDurationMs
             ),
             totalDurationMs,
-            ExecutionInfo.sequential(request.population())
+            ExecutionInfo.sequential(
+                request.population(),
+                statistics.sessionsAttempted() > 0
+            )
         );
     }
 

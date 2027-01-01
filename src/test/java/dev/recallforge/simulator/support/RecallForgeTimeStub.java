@@ -14,7 +14,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -27,7 +33,10 @@ import com.sun.net.httpserver.HttpServer;
  * and daily limits to see learning move with the clock. Every review earns
  * 10 XP, a topic is mastered after three good reviews, and its memory score is
  * its last score. Java and Git have the same number of topics; Git's IDs start
- * at 1001. The server handles one request at a time.
+ * at 1001.
+ *
+ * Requests are handled at the same time, except those of the same user. Every
+ * login gets a session of its own, which ends at logout.
  */
 public class RecallForgeTimeStub {
 
@@ -47,13 +56,23 @@ public class RecallForgeTimeStub {
     public final List<String> requests = new CopyOnWriteArrayList<>();
 
     private final HttpServer server;
-    private final Map<String, User> users = new HashMap<>();
+    private final ExecutorService handlers = Executors.newCachedThreadPool(
+        Thread.ofPlatform().daemon().name("recallforge-stub-", 1).factory());
+
+    private final Map<String, User> users = new ConcurrentHashMap<>();
+    private final Map<String, List<String>> requestsByUser =
+        new ConcurrentHashMap<>();
+
+    /** User IDs by session cookie. */
+    private final Map<String, String> sessions = new ConcurrentHashMap<>();
+    private final AtomicInteger logins = new AtomicInteger();
 
     private volatile ZoneId zone;
     private volatile int topicsPerUser;
     private volatile int dailyLimit;
-    private volatile Function<String, Fault> onRequest;
+    private volatile BiFunction<String, String, Fault> onRequest;
 
+    /** Only used while holding its lock. */
     private static class User {
         Duration offset;
         OffsetDateTime latestReview;
@@ -73,16 +92,19 @@ public class RecallForgeTimeStub {
         }
         reset();
         server.createContext("/", this::handle);
+        server.setExecutor(handlers);
         server.start();
     }
 
     public void reset() {
         requests.clear();
         users.clear();
+        requestsByUser.clear();
+        sessions.clear();
         zone = ZoneOffset.UTC;
         topicsPerUser = 100;
         dailyLimit = 20;
-        onRequest = request -> Fault.NONE;
+        onRequest = (user, request) -> Fault.NONE;
     }
 
     public String baseUrl() {
@@ -91,6 +113,7 @@ public class RecallForgeTimeStub {
 
     public void stop() {
         server.stop(0);
+        handlers.shutdownNow();
     }
 
     public void inZone(String id) {
@@ -105,21 +128,25 @@ public class RecallForgeTimeStub {
         dailyLimit = limit;
     }
 
-    /** Runs before each request, given as "METHOD /path". */
+    /**
+     * Runs before each request, given as "METHOD /path", on the thread that
+     * handles it. No user is locked, so it may wait for other requests.
+     */
     public void onRequest(Function<String, Fault> action) {
+        onRequest = (user, request) -> action.apply(request);
+    }
+
+    /** Also gets the ID of the user, null if the request has none. */
+    public void onUserRequest(BiFunction<String, String, Fault> action) {
         onRequest = action;
     }
 
     /** The first request with this ending gets the fault, later ones don't. */
     public void failOnce(String ending, Fault fault) {
-        boolean[] used = {false};
-        onRequest = request -> {
-            if (used[0] || !request.endsWith(ending)) {
-                return Fault.NONE;
-            }
-            used[0] = true;
-            return fault;
-        };
+        AtomicBoolean used = new AtomicBoolean();
+        onRequest(request ->
+            request.endsWith(ending) && used.compareAndSet(false, true)
+                ? fault : Fault.NONE);
     }
 
     public void createUser(String id) {
@@ -128,20 +155,43 @@ public class RecallForgeTimeStub {
 
     /** What a restart does to the clocks. */
     public void loseClocks() {
-        users.values().forEach(user -> user.offset = null);
+        users.values().forEach(user -> {
+            synchronized (user) {
+                user.offset = null;
+            }
+        });
     }
 
     public void setOffset(String id, Duration offset) {
-        users.get(id).offset = offset;
+        User user = users.get(id);
+        synchronized (user) {
+            user.offset = offset;
+        }
     }
 
     public Duration offsetOf(String id) {
-        return users.get(id).offset;
+        User user = users.get(id);
+        synchronized (user) {
+            return user.offset;
+        }
     }
 
     /** Reviews per simulated date. */
     public Map<LocalDate, Integer> reviewsOf(String id) {
-        return users.get(id).reviewsPerDay;
+        User user = users.get(id);
+        synchronized (user) {
+            return Map.copyOf(user.reviewsPerDay);
+        }
+    }
+
+    /** What was requested for the user, or with the user's session. */
+    public List<String> requestsOf(String id) {
+        return List.copyOf(requestsByUser.getOrDefault(id, List.of()));
+    }
+
+    /** Logins that were not followed by a logout. */
+    public int openSessions() {
+        return sessions.size();
     }
 
     public long count(String request) {
@@ -156,16 +206,24 @@ public class RecallForgeTimeStub {
         String request = exchange.getRequestMethod() + " "
             + exchange.getRequestURI().getPath();
 
-        requests.add(request);
+        String userId = userIdOf(exchange, body);
 
-        Fault fault = onRequest.apply(request);
+        requests.add(request);
+        if (userId != null) {
+            requestsByUser
+                .computeIfAbsent(userId, id -> new CopyOnWriteArrayList<>())
+                .add(request);
+        }
+
+        Fault fault = onRequest.apply(userId, request);
 
         switch (fault) {
             case LOST_REQUEST -> exchange.close();
             case SERVER_ERROR -> respond(exchange, 500, null);
             case CONFLICT -> respond(exchange, 409, null);
             default -> {
-                Response response = answer(exchange, request, body);
+                Response response =
+                    answer(exchange, userId, request, body);
                 if (fault == Fault.LOST_RESPONSE) {
                     exchange.close();
                 } else {
@@ -178,7 +236,10 @@ public class RecallForgeTimeStub {
     private record Response(int status, String json) {}
 
     private Response answer(
-            HttpExchange exchange, String request, String body) {
+            HttpExchange exchange,
+            String userId,
+            String request,
+            String body) {
 
         String path = exchange.getRequestURI().getPath();
 
@@ -189,35 +250,49 @@ public class RecallForgeTimeStub {
                 return new Response(401, null);
             }
             if (path.startsWith("/api/simulation/time/")) {
-                return answerTime(path.split("/")[4], request, body);
+                User user = users.get(userId);
+                if (user == null) {
+                    return new Response(404, null);
+                }
+                synchronized (user) {
+                    return answerTime(userId, user, request, body);
+                }
             }
 
-            String id = JsonPath.read(body, "$.virtualUserId");
-            createUser(id);
+            createUser(userId);
 
             if (path.endsWith("/login")) {
+                String session = userId + "." + logins.incrementAndGet();
+                sessions.put(session, userId);
                 exchange.getResponseHeaders()
-                    .add("Set-Cookie", "JSESSIONID=" + id + "; Path=/");
+                    .add("Set-Cookie", "JSESSIONID=" + session + "; Path=/");
                 return new Response(200, "{\"authenticated\":true}");
             }
-            return new Response(200, "{\"virtualUserId\":\"" + id + "\"}");
+            return new Response(200, "{\"virtualUserId\":\"" + userId + "\"}");
         }
 
         String query = exchange.getRequestURI().getQuery();
         String category = query != null && query.contains("category=Git")
             ? "Git" : "Java";
 
-        return answerLearning(
-            sessionUser(exchange), category, request, body);
+        if (userId == null) {
+            return new Response(401, null);
+        }
+
+        if (request.equals("POST /logout")) {
+            sessions.remove(sessionOf(exchange));
+            return new Response(302, null);
+        }
+
+        User user = users.get(userId);
+
+        synchronized (user) {
+            return answerLearning(user, category, request, body);
+        }
     }
 
-    private Response answerTime(String id, String request, String body) {
-
-        User user = users.get(id);
-
-        if (user == null) {
-            return new Response(404, null);
-        }
+    private Response answerTime(
+            String id, User user, String request, String body) {
 
         Instant realTime = Instant.now();
         boolean lost = user.offset == null
@@ -262,14 +337,6 @@ public class RecallForgeTimeStub {
 
     private Response answerLearning(
             User user, String category, String request, String body) {
-
-        if (user == null) {
-            return new Response(401, null);
-        }
-
-        if (request.equals("POST /logout")) {
-            return new Response(302, null);
-        }
 
         Instant realTime = Instant.now();
 
@@ -409,12 +476,28 @@ public class RecallForgeTimeStub {
             .collect(Collectors.joining(",", "[", "]"));
     }
 
-    private User sessionUser(HttpExchange exchange) {
+    private String userIdOf(HttpExchange exchange, String body) {
+
+        String path = exchange.getRequestURI().getPath();
+
+        if (path.startsWith("/api/simulation/time/")) {
+            return path.split("/")[4];
+        }
+        if (path.startsWith("/api/simulation/")) {
+            return JsonPath.read(body, "$.virtualUserId");
+        }
+
+        String session = sessionOf(exchange);
+
+        return session == null ? null : sessions.get(session);
+    }
+
+    private static String sessionOf(HttpExchange exchange) {
 
         String cookie = exchange.getRequestHeaders().getFirst("Cookie");
 
-        return cookie == null ? null : users.get(
-            cookie.replaceAll(".*JSESSIONID=\"?([^;\"]+).*", "$1"));
+        return cookie == null ? null
+            : cookie.replaceAll(".*JSESSIONID=\"?([^;\"]+).*", "$1");
     }
 
     private OffsetDateTime at(Instant instant) {

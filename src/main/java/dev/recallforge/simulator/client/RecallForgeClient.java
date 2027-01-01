@@ -41,10 +41,18 @@ public class RecallForgeClient {
 
         this.baseUrl = baseUrl;
         this.simulationSecret = simulationSecret;
-        this.restClient = buildClient();
+        this.restClient = buildRestClient(httpClientBuilder().build());
     }
 
-    private RestClient buildClient() {
+    // Without cookies: shared by all users, so it must not hold a session.
+    private static HttpClient.Builder httpClientBuilder() {
+
+        return HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER);
+    }
+
+    private static HttpClient buildUserHttpClient() {
 
         CookieManager cookieManager = new CookieManager();
 
@@ -52,11 +60,12 @@ public class RecallForgeClient {
             CookiePolicy.ACCEPT_ORIGINAL_SERVER
         );
 
-        HttpClient httpClient = HttpClient.newBuilder()
+        return httpClientBuilder()
             .cookieHandler(cookieManager)
-            .connectTimeout(Duration.ofSeconds(10))
-            .followRedirects(HttpClient.Redirect.NEVER)
             .build();
+    }
+
+    private RestClient buildRestClient(HttpClient httpClient) {
 
         JdkClientHttpRequestFactory requestFactory =
             new JdkClientHttpRequestFactory(httpClient);
@@ -130,12 +139,37 @@ public class RecallForgeClient {
             .body(SimulationTimeResponse.class);
     }
 
+    /** Every session has to be ended with {@link #logout}. */
     public VirtualUserSession login(String virtualUserId) {
 
         // Independent HTTP client and cookie store
-        RestClient userClient = buildClient();
+        HttpClient httpClient = buildUserHttpClient();
 
-        var response = userClient.post()
+        VirtualUserSession session = new VirtualUserSession(
+            virtualUserId,
+            buildRestClient(httpClient),
+            httpClient
+        );
+
+        try {
+
+            authenticate(session);
+
+            return session;
+
+        } catch (RuntimeException | Error problem) {
+
+            // The caller gets no session to log out.
+            session.close();
+            throw problem;
+        }
+    }
+
+    private void authenticate(VirtualUserSession session) {
+
+        String virtualUserId = session.getVirtualUserId();
+
+        var response = session.getRestClient().post()
             .uri("/api/simulation/auth/login")
             .header("X-Simulation-Secret", simulationSecret)
             .body(Map.of("virtualUserId", virtualUserId))
@@ -151,11 +185,6 @@ public class RecallForgeClient {
                 "Simulation login failed: " + virtualUserId
             );
         }
-
-        return new VirtualUserSession(
-            virtualUserId,
-            userClient
-        );
     }
 
     public Map<?, ?> getCurrentUser(VirtualUserSession session) {
@@ -206,13 +235,17 @@ public class RecallForgeClient {
                 List<TopicStateResponse>>() {});
     }
 
+    /** Also closes the session, even if the logout request fails. */
     public void logout(VirtualUserSession session) {
 
-        session.getRestClient()
-            .post()
-            .uri("/logout")
-            .retrieve()
-            .toBodilessEntity();
+        try (session) {
+
+            session.getRestClient()
+                .post()
+                .uri("/logout")
+                .retrieve()
+                .toBodilessEntity();
+        }
     }
 
     public List<String> getStarterPackCategories(

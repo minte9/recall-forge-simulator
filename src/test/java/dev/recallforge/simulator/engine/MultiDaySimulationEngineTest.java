@@ -192,7 +192,7 @@ class MultiDaySimulationEngineTest {
             expected.of(A, 2).answers().nextInt(),
             expected.of(B, 2).answers().nextInt());
         assertThat(result.execution())
-            .isEqualTo(new ExecutionInfo(5, 1, 42L));
+            .isEqualTo(new ExecutionInfo(5, 1, 1, 42L));
     }
 
     private boolean isFree(VirtualUserProfile user) {

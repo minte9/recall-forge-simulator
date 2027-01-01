@@ -4,10 +4,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.server.ResponseStatusException;
 
 import dev.recallforge.simulator.dto.*;
@@ -15,6 +19,7 @@ import dev.recallforge.simulator.generator.ExperimentRandom;
 import dev.recallforge.simulator.generator.PopulationGenerator;
 import dev.recallforge.simulator.model.*;
 import dev.recallforge.simulator.service.PopulationInitializationService;
+import dev.recallforge.simulator.service.PopulationTaskRunner;
 import dev.recallforge.simulator.service.VirtualUserGuard;
 import dev.recallforge.simulator.statistics.PopulationStatisticsAggregator;
 
@@ -54,7 +59,8 @@ class PopulationSimulationEngineTest {
                 populationInitializationService,
                 simulationEngine,
                 new PopulationStatisticsAggregator(),
-                virtualUserGuard
+                virtualUserGuard,
+                new PopulationTaskRunner()
             );
     }
 
@@ -122,7 +128,7 @@ class PopulationSimulationEngineTest {
             .thenReturn(population);
 
         when(populationInitializationService
-            .initialize(population))
+            .initialize(eq(population), anyInt()))
             .thenReturn(initialization);
         
         var simulation = mockSimulation();
@@ -175,7 +181,7 @@ class PopulationSimulationEngineTest {
             .thenReturn(population);
 
         when(populationInitializationService
-            .initialize(population))
+            .initialize(eq(population), anyInt()))
             .thenReturn(initialization);
         
         var simulation = mockSimulation();
@@ -241,7 +247,7 @@ class PopulationSimulationEngineTest {
             .thenReturn(population);
 
         when(populationInitializationService
-            .initialize(population))
+            .initialize(eq(population), anyInt()))
             .thenReturn(initialization);
         
         var simulation = mockSimulation();
@@ -290,13 +296,15 @@ class PopulationSimulationEngineTest {
             .thenReturn(population);
 
         when(populationInitializationService
-            .initialize(population))
+            .initialize(eq(population), anyInt()))
             .thenReturn(initialization);
 
         var result =
             populationSimulationEngine.run(request);
 
         assertTrue(result.simulations().isEmpty());
+        assertEquals(
+            new ExecutionInfo(1, 1, 0, null), result.execution());
 
         verifyNoInteractions(simulationEngine);
     }
@@ -310,7 +318,7 @@ class PopulationSimulationEngineTest {
 
         when(populationGenerator.generate(request)).thenReturn(population);
 
-        when(populationInitializationService.initialize(population))
+        when(populationInitializationService.initialize(eq(population), anyInt()))
             .thenAnswer(call -> {
                 assertReservedButNotLocked();
                 return initialized(population, 2);
@@ -336,7 +344,7 @@ class PopulationSimulationEngineTest {
         var population = createPopulation();
 
         when(populationGenerator.generate(request)).thenReturn(population);
-        when(populationInitializationService.initialize(population))
+        when(populationInitializationService.initialize(eq(population), anyInt()))
             .thenThrow(new IllegalStateException("Broken"));
 
         assertThrows(
@@ -380,7 +388,7 @@ class PopulationSimulationEngineTest {
         var draws = new ArrayList<Integer>();
 
         when(populationGenerator.generate(request)).thenReturn(population);
-        when(populationInitializationService.initialize(population))
+        when(populationInitializationService.initialize(eq(population), anyInt()))
             .thenReturn(initialized(population.subList(1, 2), 1));
         when(simulationEngine.run(any(), any(), any()))
             .thenAnswer(call -> {
@@ -394,7 +402,97 @@ class PopulationSimulationEngineTest {
             .of(population.getLast(), 1).answers().nextInt();
 
         assertEquals(List.of(expected), draws);
-        assertEquals(new ExecutionInfo(10, 1, 42L), result.execution());
+        assertEquals(new ExecutionInfo(10, 2, 1, 42L), result.execution());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void shouldTurnAnUnexpectedExceptionIntoAFailedSession(int concurrency) {
+
+        var request = new PopulationRequest(
+            2, 1000, List.of("Java"), 1, null, concurrency, null);
+        var population = createPopulation();
+        var simulation = mockSimulation();
+
+        when(populationGenerator.generate(request)).thenReturn(population);
+        when(populationInitializationService
+            .initialize(population, concurrency))
+            .thenReturn(initialized(population, 2));
+        when(simulationEngine.run(
+            eq("virtual-user-1000"), any(), any()))
+            .thenThrow(new IllegalStateException("Broken"));
+        when(simulationEngine.run(
+            eq("virtual-user-1001"), any(), any()))
+            .thenReturn(simulation);
+
+        var result = populationSimulationEngine.run(request);
+
+        var failed = result.simulations().getFirst().simulation();
+        assertEquals("virtual-user-1000", failed.virtualUserId());
+        assertEquals(SimulationStatus.FAILED, failed.status());
+        assertEquals(
+            "Simulation interrupted: IllegalStateException",
+            failed.message());
+
+        assertSame(simulation, result.simulations().getLast().simulation());
+        assertEquals(1, result.statistics().failedSessions());
+        assertTrue(isFree("virtual-user-1000"));
+    }
+
+    /** The coordinator is interrupted while both users are in a session. */
+    @Test
+    void shouldKeepUsersReservedWhileWorkersAreStillRunning()
+            throws Exception {
+
+        var request = new PopulationRequest(
+            2, 1000, List.of("Java"), 1, null, 2, null);
+        var population = createPopulation();
+        var simulation = mockSimulation();
+        var started = new CountDownLatch(2);
+        var finish = new CountDownLatch(1);
+
+        when(populationGenerator.generate(request)).thenReturn(population);
+        when(populationInitializationService.initialize(population, 2))
+            .thenReturn(initialized(population, 2));
+        when(simulationEngine.run(any(), any(), any()))
+            .thenAnswer(call -> {
+                started.countDown();
+                assertTrue(finish.await(20, TimeUnit.SECONDS));
+                return simulation;
+            });
+
+        var result = new CompletableFuture<PopulationSimulationResult>();
+        var coordinator = new Thread(() -> {
+            try {
+                result.complete(populationSimulationEngine.run(request));
+            } catch (Throwable problem) {
+                result.completeExceptionally(problem);
+            }
+        });
+
+        coordinator.start();
+
+        try {
+
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            coordinator.interrupt();
+
+            // Long enough for a wrong implementation to return.
+            assertThrows(
+                TimeoutException.class,
+                () -> result.get(300, TimeUnit.MILLISECONDS));
+            assertReservedButNotLocked();
+
+        } finally {
+            finish.countDown();
+        }
+
+        // Every session was running already, so nothing was lost.
+        assertEquals(
+            2, result.get(10, TimeUnit.SECONDS).simulations().stream()
+                .filter(user -> user.simulation() == simulation).count());
+        assertTrue(isFree("virtual-user-1000"));
+        assertTrue(isFree("virtual-user-1001"));
     }
 
     /** From another thread, which a lock held by the run would block. */

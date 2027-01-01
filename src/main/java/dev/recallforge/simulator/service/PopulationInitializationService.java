@@ -1,8 +1,8 @@
 package dev.recallforge.simulator.service;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +12,7 @@ import dev.recallforge.simulator.dto.PopulationInitializationResult;
 import dev.recallforge.simulator.dto.UserInitializationResult;
 import dev.recallforge.simulator.model.InitializationStatus;
 import dev.recallforge.simulator.model.VirtualUserProfile;
+import dev.recallforge.simulator.service.PopulationTaskRunner.TaskResult;
 
 @Service
 public class PopulationInitializationService {
@@ -24,42 +25,55 @@ public class PopulationInitializationService {
     private final LearningInitializationService
         learningInitializationService;
 
+    private final PopulationTaskRunner taskRunner;
+
     public PopulationInitializationService(
             LearningInitializationService
-                learningInitializationService) {
+                learningInitializationService,
+            PopulationTaskRunner taskRunner) {
 
         this.learningInitializationService =
             learningInitializationService;
+
+        this.taskRunner = taskRunner;
     }
 
+    /** One user after the other. */
     public PopulationInitializationResult initialize(
             List<VirtualUserProfile> population) {
 
-        long startedAt = System.nanoTime();
+        return initialize(population, 1);
+    }
 
-        List<UserInitializationResult> results =
-            new ArrayList<>(population.size());
+    /**
+     * Returns when every user was tried. A user that fails doesn't stop the
+     * others; the results are in the order of the population.
+     */
+    public PopulationInitializationResult initialize(
+            List<VirtualUserProfile> population,
+            int concurrency) {
+
+        long startedAt = System.nanoTime();
 
         log.info(
             "Initializing population of {} virtual users",
             population.size()
         );
 
-        for (VirtualUserProfile user : population) {
+        AtomicInteger completed = new AtomicInteger();
 
-            UserInitializationResult result =
-                initializeUser(user);
-
-            results.add(result);
-
-            log.info(
+        List<UserInitializationResult> results = taskRunner.run(
+            population,
+            concurrency,
+            this::initializeUser,
+            result -> log.info(
                 "Initialization progress: {}/{} User={} Status={}",
-                results.size(),
+                completed.incrementAndGet(),
                 population.size(),
-                user.virtualUserId(),
-                result.status()
-            );
-        }
+                population.get(result.index()).virtualUserId(),
+                result.value().status()
+            )
+        ).stream().map(TaskResult::value).toList();
 
         int initializedUsers = (int) results.stream()
             .filter(UserInitializationResult::isSuccessful)
@@ -87,6 +101,7 @@ public class PopulationInitializationService {
         );
     }
 
+    // Turns every exception into a result, so its task never fails.
     private UserInitializationResult initializeUser(
             VirtualUserProfile user) {
 
