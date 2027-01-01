@@ -159,4 +159,46 @@ class PopulationGeneratorTest {
             () -> users.clear()
         );
     }
+
+    @Test
+    void shouldRepeatASeededPopulationOnOtherUserIds() {
+
+        var users = generator.generate(seeded(1000, 42L));
+        var again = generator.generate(seeded(1000, 42L));
+        var fresh = generator.generate(seeded(5000, 42L));
+
+        assertEquals(users, again);
+
+        assertEquals("virtual-user-5000", fresh.getFirst().virtualUserId());
+        assertEquals(withoutIds(users), withoutIds(fresh));
+    }
+
+    @Test
+    void shouldGenerateAnotherPopulationForAnotherSeed() {
+
+        assertNotEquals(
+            withoutIds(generator.generate(seeded(1000, 42L))),
+            withoutIds(generator.generate(seeded(1000, 43L)))
+        );
+    }
+
+    private PopulationRequest seeded(int startUserId, Long seed) {
+
+        return new PopulationRequest(
+            100,
+            startUserId,
+            List.of("Java", "Spring", "SQL", "Docker"),
+            2,
+            ProfileDistribution.defaults(),
+            null,
+            seed
+        );
+    }
+
+    private static List<String> withoutIds(List<VirtualUserProfile> users) {
+
+        return users.stream()
+            .map(user -> user.learnerProfile() + " " + user.categories())
+            .toList();
+    }
 }

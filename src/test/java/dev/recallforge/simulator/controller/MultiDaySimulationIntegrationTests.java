@@ -6,6 +6,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.time.Duration;
 import java.time.LocalDate;
+import java.util.List;
+import java.util.stream.Collectors;
 
 import com.jayway.jsonpath.JsonPath;
 
@@ -286,6 +288,79 @@ class MultiDaySimulationIntegrationTests {
 
         assertThat(RECALLFORGE.requests)
             .noneMatch(request -> request.contains("/simulation/time/"));
+    }
+
+    /** The requests in this class are all from before these fields. */
+    @Test
+    void reportsASequentialUnseededExecutionByDefault() throws Exception {
+
+        run(1, 1, BEGINNER)
+            .andExpect(jsonPath("$.execution.requestedConcurrency").value(1))
+            .andExpect(jsonPath("$.execution.effectiveConcurrency").value(1))
+            .andExpect(jsonPath("$.execution.seed").isEmpty());
+    }
+
+    @Test
+    void acceptsConcurrencyButStaysSequentialForNow() throws Exception {
+
+        post(seeded(1, 1, 10, 42))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.execution.requestedConcurrency").value(10))
+            .andExpect(jsonPath("$.execution.effectiveConcurrency").value(1))
+            .andExpect(jsonPath("$.execution.seed").value(42));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, 101})
+    void rejectsConcurrencyOutsideTheLimits(int concurrency)
+            throws Exception {
+
+        post(seeded(1, 1, concurrency, 42))
+            .andExpect(status().isBadRequest());
+
+        assertThat(RECALLFORGE.requests).isEmpty();
+    }
+
+    @Test
+    void repeatsASeededExperimentOnFreshUsers() throws Exception {
+
+        String first = learningOf(seeded(3, 1, 1, 42));
+        String fresh = learningOf(seeded(3, 101, 1, 42));
+        String other = learningOf(seeded(3, 201, 1, 43));
+
+        assertThat(fresh).isEqualTo(first);
+        assertThat(other).isNotEqualTo(first);
+    }
+
+    /** What the users did and learned, without IDs and durations. */
+    private String learningOf(String body) throws Exception {
+
+        String json = post(body)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("COMPLETED"))
+            .andReturn().getResponse().getContentAsString();
+
+        return List.of(
+                "$.initialization.users[*].user.learnerProfile",
+                "$.initialization.users[*].user.categories",
+                "$.days[*].completedReviews",
+                "$.days[*].averageScore",
+                "$.days[*].xpEarned",
+                "$.learning.snapshots")
+            .stream()
+            .map(path -> JsonPath.read(json, path).toString())
+            .collect(Collectors.joining("\n"));
+    }
+
+    private static String seeded(
+            int days, int startUserId, int concurrency, long seed) {
+        return """
+            {"days":%d,"population":{"userCount":4,"startUserId":%d,
+             "categories":["Java","Git"],"categoriesPerUser":2,
+             "distribution":{"expert":25,"regular":0,"beginner":0,
+                             "typical":75},
+             "concurrency":%d,"seed":%d}}
+            """.formatted(days, startUserId, concurrency, seed);
     }
 
     private ResultActions run(int days, int users, String distribution)

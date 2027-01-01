@@ -29,9 +29,35 @@ public record PopulationRequest(
 
     @NotNull
     @Valid
-    ProfileDistribution distribution
+    ProfileDistribution distribution,
+
+    /** Users simulated at the same time; 1 is one after the other. */
+    @Min(1)
+    Integer concurrency,
+
+    /** Repeats the random choices of another run; null for new ones. */
+    Long seed
 
 ) {
+
+    /** Sequential and unseeded. */
+    public PopulationRequest(
+            int userCount,
+            int startUserId,
+            List<String> categories,
+            int categoriesPerUser,
+            ProfileDistribution distribution) {
+
+        this(
+            userCount,
+            startUserId,
+            categories,
+            categoriesPerUser,
+            distribution,
+            null,
+            null
+        );
+    }
 
     public PopulationRequest {
 
@@ -41,6 +67,10 @@ public record PopulationRequest(
 
         if (distribution == null) {
             distribution = ProfileDistribution.defaults();
+        }
+
+        if (concurrency == null) {
+            concurrency = 1;
         }
     }
 

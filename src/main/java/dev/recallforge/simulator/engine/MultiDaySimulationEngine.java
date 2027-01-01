@@ -14,11 +14,13 @@ import org.springframework.stereotype.Service;
 
 import dev.recallforge.simulator.dto.DailyStatistics;
 import dev.recallforge.simulator.dto.ExcludedUser;
+import dev.recallforge.simulator.dto.ExecutionInfo;
 import dev.recallforge.simulator.dto.MultiDayPopulationRequest;
 import dev.recallforge.simulator.dto.MultiDaySimulationResult;
 import dev.recallforge.simulator.dto.MultiDayStatistics;
 import dev.recallforge.simulator.dto.PopulationInitializationResult;
 import dev.recallforge.simulator.dto.SimulationResult;
+import dev.recallforge.simulator.generator.ExperimentRandom;
 import dev.recallforge.simulator.generator.PopulationGenerator;
 import dev.recallforge.simulator.model.AbortReason;
 import dev.recallforge.simulator.model.MultiDayStatus;
@@ -30,6 +32,7 @@ import dev.recallforge.simulator.service.PopulationInitializationService;
 import dev.recallforge.simulator.service.SimulationAbortedException;
 import dev.recallforge.simulator.service.SimulationCalendar;
 import dev.recallforge.simulator.service.SimulationClockService;
+import dev.recallforge.simulator.service.VirtualUserGuard;
 import dev.recallforge.simulator.statistics.LearningStatisticsAggregator;
 import dev.recallforge.simulator.statistics.MultiDayStatisticsAggregator;
 
@@ -44,6 +47,8 @@ import dev.recallforge.simulator.statistics.MultiDayStatisticsAggregator;
  * Learning snapshots are read before day one and after the sessions of the
  * scheduled days. They never move a clock, and their time is left out of the
  * execution statistics.
+ *
+ * All users stay reserved for the whole run, also between their sessions.
  */
 @Service
 public class MultiDaySimulationEngine {
@@ -60,6 +65,7 @@ public class MultiDaySimulationEngine {
     private final MultiDayStatisticsAggregator statisticsAggregator;
     private final LearningSnapshotService snapshotService;
     private final LearningStatisticsAggregator learningAggregator;
+    private final VirtualUserGuard virtualUserGuard;
 
     public MultiDaySimulationEngine(
             PopulationGenerator populationGenerator,
@@ -70,7 +76,8 @@ public class MultiDaySimulationEngine {
             SimulationCalendar calendar,
             MultiDayStatisticsAggregator statisticsAggregator,
             LearningSnapshotService snapshotService,
-            LearningStatisticsAggregator learningAggregator) {
+            LearningStatisticsAggregator learningAggregator,
+            VirtualUserGuard virtualUserGuard) {
 
         this.populationGenerator = populationGenerator;
         this.populationInitializationService =
@@ -81,6 +88,7 @@ public class MultiDaySimulationEngine {
         this.statisticsAggregator = statisticsAggregator;
         this.snapshotService = snapshotService;
         this.learningAggregator = learningAggregator;
+        this.virtualUserGuard = virtualUserGuard;
     }
 
     public MultiDaySimulationResult run(
@@ -94,10 +102,29 @@ public class MultiDaySimulationEngine {
             request.days()
         );
 
+        List<VirtualUserProfile> population =
+            populationGenerator.generate(request.population());
+
+        try (var reservation = virtualUserGuard.reserve(
+                population.stream()
+                    .map(VirtualUserProfile::virtualUserId)
+                    .toList())) {
+
+            return simulate(request, population, startedAt);
+        }
+    }
+
+    private MultiDaySimulationResult simulate(
+            MultiDayPopulationRequest request,
+            List<VirtualUserProfile> population,
+            long startedAt) {
+
+        ExperimentRandom.Sessions random =
+            ExperimentRandom.of(request.population().seed())
+                .sessionsOf(population);
+
         PopulationInitializationResult initialization =
-            populationInitializationService.initialize(
-                populationGenerator.generate(request.population())
-            );
+            populationInitializationService.initialize(population);
 
         List<ExcludedUser> excludedUsers = new ArrayList<>();
         List<DailyStatistics> days = new ArrayList<>();
@@ -139,7 +166,8 @@ public class MultiDaySimulationEngine {
                     firstDate.plusDays(day - 1),
                     clocks,
                     days,
-                    learning
+                    learning,
+                    random
                 );
 
                 completedDays++;
@@ -200,7 +228,8 @@ public class MultiDaySimulationEngine {
                 statistics.durationMs(),
                 totalDurationMs
             ),
-            totalDurationMs
+            totalDurationMs,
+            ExecutionInfo.sequential(request.population())
         );
     }
 
@@ -254,7 +283,8 @@ public class MultiDaySimulationEngine {
             LocalDate date,
             Map<VirtualUserProfile, UserClock> clocks,
             List<DailyStatistics> days,
-            LearningTracker learning) {
+            LearningTracker learning,
+            ExperimentRandom.Sessions random) {
 
         long startedAt = System.nanoTime();
         long snapshotMsBefore = learning.collectionMs();
@@ -286,7 +316,7 @@ public class MultiDaySimulationEngine {
                 VirtualUserProfile user = entry.getKey();
 
                 SimulationResult session = populationSimulationEngine
-                    .simulateUser(user)
+                    .simulateUser(user, random.of(user, day))
                     .simulation();
 
                 sessions.add(session);

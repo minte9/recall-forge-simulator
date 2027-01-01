@@ -3,6 +3,7 @@ package dev.recallforge.simulator.controller;
 import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
+import java.util.function.Supplier;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import dev.recallforge.simulator.client.RecallForgeClient;
 import dev.recallforge.simulator.client.VirtualUserSession;
 import dev.recallforge.simulator.service.LearningInitializationService;
+import dev.recallforge.simulator.service.VirtualUserGuard;
 import dev.recallforge.simulator.dto.AnswerRequest;
 import dev.recallforge.simulator.dto.AnswerResponse;
 import dev.recallforge.simulator.dto.ReviewQuestionResponse;
@@ -39,17 +41,28 @@ public class SimulatorController {
     private final LearningInitializationService learningInitializationService;
     private final AnswerGenerator answerGenerator;
     private final SimulationEngine simulationEngine;
+    private final VirtualUserGuard virtualUserGuard;
 
     public SimulatorController(
             RecallForgeClient recallForgeClient,
             LearningInitializationService learningInitializationService,
             AnswerGenerator answerGenerator,
-            SimulationEngine simulationEngine) {
+            SimulationEngine simulationEngine,
+            VirtualUserGuard virtualUserGuard) {
 
         this.recallForgeClient = recallForgeClient;
         this.learningInitializationService = learningInitializationService;
         this.answerGenerator = answerGenerator;
         this.simulationEngine = simulationEngine;
+        this.virtualUserGuard = virtualUserGuard;
+    }
+
+    /** 409 if the user is in use, also by a population run. */
+    private <T> T reserved(String virtualUserId, Supplier<T> operation) {
+
+        try (var reservation = virtualUserGuard.reserve(virtualUserId)) {
+            return operation.get();
+        }
     }
 
     @GetMapping("/connection")
@@ -64,6 +77,11 @@ public class SimulatorController {
     @PostMapping("/test/{virtualUserId}")
     public Map<String, Object> testUser(
             @PathVariable String virtualUserId) {
+
+        return reserved(virtualUserId, () -> test(virtualUserId));
+    }
+
+    private Map<String, Object> test(String virtualUserId) {
 
         Map<?, ?> user =
             recallForgeClient.createUser(virtualUserId);
@@ -92,9 +110,12 @@ public class SimulatorController {
             @PathVariable String virtualUserId,
             @Valid @RequestBody InitializeRequest request) {
 
-        return learningInitializationService.initialize(
+        return reserved(
             virtualUserId,
-            request.categories()
+            () -> learningInitializationService.initialize(
+                virtualUserId,
+                request.categories()
+            )
         );
     }
 
@@ -107,6 +128,17 @@ public class SimulatorController {
             @PathVariable String virtualUserId,
             @RequestParam(defaultValue = "Java") String category,
             @RequestParam(defaultValue = "GOOD") AnswerStrategy strategy) {
+
+        return reserved(
+            virtualUserId,
+            () -> reviewOnce(virtualUserId, category, strategy)
+        );
+    }
+
+    private Map<String, Object> reviewOnce(
+            String virtualUserId,
+            String category,
+            AnswerStrategy strategy) {
 
         VirtualUserSession session =
             recallForgeClient.login(virtualUserId);
@@ -183,6 +215,9 @@ public class SimulatorController {
             @PathVariable String virtualUserId,
             @Valid @RequestBody SimulationRequest request) {
 
-        return simulationEngine.run(virtualUserId, request);
+        return reserved(
+            virtualUserId,
+            () -> simulationEngine.run(virtualUserId, request)
+        );
     }
 }

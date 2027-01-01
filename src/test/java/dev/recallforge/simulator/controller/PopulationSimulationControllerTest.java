@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import dev.recallforge.simulator.config.SimulationExecutionProperties;
+import dev.recallforge.simulator.dto.MultiDayPopulationRequest;
 import dev.recallforge.simulator.dto.PopulationRequest;
 import dev.recallforge.simulator.dto.PopulationSimulationResult;
 import dev.recallforge.simulator.engine.MultiDaySimulationEngine;
@@ -39,7 +41,8 @@ class PopulationSimulationControllerTest {
         controller = new PopulationSimulationController(
             engine,
             multiDayEngine,
-            guard
+            guard,
+            new SimulationExecutionProperties(20)
         );
     }
 
@@ -133,5 +136,46 @@ class PopulationSimulationControllerTest {
             false,
             controller.status().get("running")
         );
+    }
+
+    @Test
+    void shouldAcceptTheMaximumConcurrency() {
+
+        var request = withConcurrency(20);
+
+        controller.run(request);
+
+        verify(engine).run(request);
+    }
+
+    @Test
+    void shouldRejectConcurrencyAboveTheMaximum() {
+
+        var request = withConcurrency(21);
+
+        var exception = assertThrows(
+            ResponseStatusException.class,
+            () -> controller.run(request)
+        );
+
+        var multiDayException = assertThrows(
+            ResponseStatusException.class,
+            () -> controller.runMultiDay(
+                new MultiDayPopulationRequest(1, request, null))
+        );
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        assertEquals(
+            HttpStatus.BAD_REQUEST, multiDayException.getStatusCode());
+
+        verifyNoInteractions(engine, multiDayEngine);
+
+        assertFalse(guard.isRunning());
+    }
+
+    private PopulationRequest withConcurrency(int concurrency) {
+
+        return new PopulationRequest(
+            1, 1, List.of("Java"), 1, null, concurrency, null);
     }
 }

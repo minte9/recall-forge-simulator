@@ -31,7 +31,9 @@ public record MultiDaySimulationResult(
 
     LearningProgression learning,
 
-    long totalDurationMs
+    long totalDurationMs,
+
+    ExecutionInfo execution
 
 ) {
 

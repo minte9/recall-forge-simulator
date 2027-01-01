@@ -8,7 +8,8 @@ public record PopulationSimulationResult(
     PopulationStatistics statistics,
     List<UserSimulationResult> simulations,
     long simulationDurationMs,
-    long totalDurationMs
+    long totalDurationMs,
+    ExecutionInfo execution
 
 ) {
 

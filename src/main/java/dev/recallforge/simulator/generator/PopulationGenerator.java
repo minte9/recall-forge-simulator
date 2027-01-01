@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.Random;
 
 import org.springframework.stereotype.Component;
 
@@ -18,12 +18,15 @@ public class PopulationGenerator {
     public List<VirtualUserProfile> generate(
             PopulationRequest request) {
 
+        ExperimentRandom random =
+            ExperimentRandom.of(request.seed());
+
         List<LearnerProfile> learnerProfiles =
             generateLearnerProfiles(request);
 
         Collections.shuffle(
             learnerProfiles,
-            ThreadLocalRandom.current()
+            random.profiles()
         );
 
         List<VirtualUserProfile> users =
@@ -39,7 +42,8 @@ public class PopulationGenerator {
 
             List<String> categories = selectCategories(
                 request.categories(),
-                request.categoriesPerUser()
+                request.categoriesPerUser(),
+                random.userCategories(i)
             );
 
             VirtualUserProfile user = new VirtualUserProfile(
@@ -85,14 +89,15 @@ public class PopulationGenerator {
 
     private List<String> selectCategories(
             List<String> availableCategories,
-            int categoriesPerUser) {
+            int categoriesPerUser,
+            Random random) {
 
         List<String> shuffledCategories =
             new ArrayList<>(availableCategories);
 
         Collections.shuffle(
             shuffledCategories,
-            ThreadLocalRandom.current()
+            random
         );
 
         return List.copyOf(

@@ -47,6 +47,7 @@ A population run gives each user a learner profile:
 | `APP_SIMULATION_SECRET` | empty                   | Secret shared with RecallForge       |
 | `RECALLFORGE_TIME_ZONE` | `UTC`                   | Timezone RecallForge runs in         |
 | `SIMULATOR_SESSION_TIME` | `09:00`                | Local time of multi-day sessions     |
+| `SIMULATOR_MAX_CONCURRENCY` | `100`               | Highest `concurrency` of a request   |
 
 Docker Compose reads the secret from `.env`, which must never be committed. It
 sets the base URL to `http://recallforge-app:9090`.
@@ -124,7 +125,8 @@ curl -X POST http://localhost:9191/api/simulator/population/run \
 `distribution` is optional, but its percentages must sum to 100. Each category
 must be a non-empty RecallForge starter pack. The request returns when the whole
 run is finished. Only one population can run at a time; a second request gets
-`409 Conflict`.
+`409 Conflict`. The optional `concurrency` and `seed` are described in
+[Population execution](#population-execution).
 
 Simulate several days, one session per user and day:
 
@@ -173,6 +175,52 @@ and `strategy` (default `GOOD`).
 A simulation ends with one of these statuses: `COMPLETED`, `NO_REVIEWS_DUE`,
 `DAILY_LIMIT_REACHED`, `DAILY_QUESTION_LIMIT_REACHED`, `PRACTICE_REQUIRED` or
 `FAILED`.
+
+## Population execution
+
+Both population endpoints take two optional fields, next to `userCount`. The
+`execution` section of the result shows what was used.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `concurrency` | 1 | Users to simulate at the same time, up to `SIMULATOR_MAX_CONCURRENCY`; otherwise `400 Bad Request` |
+| `seed` | none | Whole number that makes the simulator's random choices repeatable |
+
+**Concurrency has no effect yet.** Users still run one after the other, so
+`effectiveConcurrency` is always 1, whatever `requestedConcurrency` says.
+
+### Seeds
+
+With a seed, each user's learner profile and categories, the category of each
+session and the `MIXED` answers are the same every time. They depend on the
+user's position in the population and the simulated day, not on the user ID or
+on the order users run in. To repeat an experiment, use new user IDs with the
+same seed, `userCount`, `distribution`, `categoriesPerUser` and `categories`, in
+the same order. Without a seed every run is different.
+
+A seed repeats what the simulator chooses, not what RecallForge does. Results
+can still differ because of:
+
+- RecallForge's version, starter packs, limits and settings.
+- Users that have a history already.
+- Failed requests, timeouts and restarts.
+- The calendar date: goal days are counted per month, and a single-day run can
+  cross midnight.
+- Topics that are equal in RecallForge's ordering, which has no fixed order for
+  them.
+
+Durations and reviews per second always differ.
+
+### Users in use
+
+A virtual user can only be in one operation at a time. Another one gets
+`409 Conflict` before anything is sent to RecallForge. This covers `test`,
+`initialize`, `test-review`, `run` and both population endpoints. A population
+reserves all its users, or none if one is busy, from before the initialization
+until the run ends, also between simulated days.
+
+This only works within one simulator instance. It doesn't stop a second
+instance, or requests sent directly to RecallForge, from using the same user.
 
 ## Multi-day simulations
 

@@ -5,10 +5,13 @@ import java.util.function.Supplier;
 
 import jakarta.validation.Valid;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import dev.recallforge.simulator.config.SimulationExecutionProperties;
 import dev.recallforge.simulator.dto.MultiDayPopulationRequest;
 import dev.recallforge.simulator.dto.MultiDaySimulationResult;
 import dev.recallforge.simulator.dto.PopulationRequest;
@@ -21,6 +24,9 @@ import dev.recallforge.simulator.service.PopulationExecutionGuard;
 @RequestMapping("/api/simulator/population")
 public class PopulationSimulationController {
 
+    private static final Logger log =
+        LoggerFactory.getLogger(PopulationSimulationController.class);
+
     private final PopulationSimulationEngine
         populationSimulationEngine;
 
@@ -29,10 +35,13 @@ public class PopulationSimulationController {
 
     private final PopulationExecutionGuard executionGuard;
 
+    private final SimulationExecutionProperties executionProperties;
+
     public PopulationSimulationController(
             PopulationSimulationEngine populationSimulationEngine,
             MultiDaySimulationEngine multiDaySimulationEngine,
-            PopulationExecutionGuard executionGuard) {
+            PopulationExecutionGuard executionGuard,
+            SimulationExecutionProperties executionProperties) {
 
         this.populationSimulationEngine =
             populationSimulationEngine;
@@ -41,11 +50,15 @@ public class PopulationSimulationController {
             multiDaySimulationEngine;
 
         this.executionGuard = executionGuard;
+
+        this.executionProperties = executionProperties;
     }
 
     @PostMapping("/run")
     public PopulationSimulationResult run(
             @Valid @RequestBody PopulationRequest request) {
+
+        checkConcurrency(request);
 
         return runExclusively(
             () -> populationSimulationEngine.run(request)
@@ -57,9 +70,34 @@ public class PopulationSimulationController {
     public MultiDaySimulationResult runMultiDay(
             @Valid @RequestBody MultiDayPopulationRequest request) {
 
+        checkConcurrency(request.population());
+
         return runExclusively(
             () -> multiDaySimulationEngine.run(request)
         );
+    }
+
+    private void checkConcurrency(PopulationRequest request) {
+
+        int concurrency = request.concurrency();
+        int maximum = executionProperties.maxConcurrency();
+
+        if (concurrency > maximum) {
+
+            throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "Concurrency cannot exceed " + maximum
+            );
+        }
+
+        if (concurrency > 1) {
+
+            log.warn(
+                "Concurrency {} requested, but users are still "
+                    + "simulated one after the other",
+                concurrency
+            );
+        }
     }
 
     private <T> T runExclusively(Supplier<T> simulation) {

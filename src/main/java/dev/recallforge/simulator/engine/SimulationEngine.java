@@ -3,6 +3,8 @@ package dev.recallforge.simulator.engine;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
@@ -42,6 +44,15 @@ public class SimulationEngine {
     public SimulationResult run(
             String virtualUserId,
             SimulationRequest request) {
+
+        return run(virtualUserId, request, ThreadLocalRandom.current());
+    }
+
+    /** @param answerRandom what MIXED answers are drawn from */
+    public SimulationResult run(
+            String virtualUserId,
+            SimulationRequest request,
+            Random answerRandom) {
 
         long startedAt = System.nanoTime();
 
@@ -118,7 +129,8 @@ public class SimulationEngine {
 
                 SimulatedAnswer simulatedAnswer =
                     answerGenerator.generate(
-                        request.answerStrategy());
+                        request.answerStrategy(),
+                        answerRandom);
 
                 AnswerRequest answerRequest =
                     new AnswerRequest(

@@ -1,5 +1,6 @@
 package dev.recallforge.simulator.engine;
 
+import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
 
 import org.springframework.stereotype.Component;
@@ -11,6 +12,13 @@ import dev.recallforge.simulator.model.SimulatedAnswer;
 public class AnswerGenerator {
 
     public SimulatedAnswer generate(AnswerStrategy strategy) {
+        return generate(strategy, ThreadLocalRandom.current());
+    }
+
+    /** Only MIXED draws from the random numbers, one per answer. */
+    public SimulatedAnswer generate(
+            AnswerStrategy strategy,
+            Random random) {
 
         return switch (strategy) {
 
@@ -20,20 +28,19 @@ public class AnswerGenerator {
 
             case POOR -> SimulatedAnswer.POOR;
 
-            case MIXED -> generateMixedAnswer();
+            case MIXED -> generateMixedAnswer(random);
         };
     }
 
-    private SimulatedAnswer generateMixedAnswer() {
+    private SimulatedAnswer generateMixedAnswer(Random random) {
 
-        double random = ThreadLocalRandom.current()
-            .nextDouble();
+        double value = random.nextDouble();
 
-        if (random < 0.20) {
+        if (value < 0.20) {
             return SimulatedAnswer.PERFECT;
         }
 
-        if (random < 0.70) {
+        if (value < 0.70) {
             return SimulatedAnswer.GOOD;
         }
 

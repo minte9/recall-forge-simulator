@@ -345,7 +345,9 @@ public class RecallForgeTimeStub {
                     """.formatted(topic, score,
                         user.dueDates.get(topic).atStartOfDay()));
             }
-            default -> new Response(404, null);
+            default -> request.endsWith("/feedback-history")
+                ? new Response(200, "[]")
+                : new Response(404, null);
         };
     }
 

@@ -1,14 +1,21 @@
 package dev.recallforge.simulator.engine;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.server.ResponseStatusException;
 
 import dev.recallforge.simulator.dto.*;
+import dev.recallforge.simulator.generator.ExperimentRandom;
 import dev.recallforge.simulator.generator.PopulationGenerator;
 import dev.recallforge.simulator.model.*;
 import dev.recallforge.simulator.service.PopulationInitializationService;
+import dev.recallforge.simulator.service.VirtualUserGuard;
 import dev.recallforge.simulator.statistics.PopulationStatisticsAggregator;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -25,6 +32,9 @@ class PopulationSimulationEngineTest {
 
     private PopulationSimulationEngine
         populationSimulationEngine;
+
+    private final VirtualUserGuard virtualUserGuard =
+        new VirtualUserGuard();
 
     @BeforeEach
     void setUp() {
@@ -43,7 +53,8 @@ class PopulationSimulationEngineTest {
                 populationGenerator,
                 populationInitializationService,
                 simulationEngine,
-                new PopulationStatisticsAggregator()
+                new PopulationStatisticsAggregator(),
+                virtualUserGuard
             );
     }
 
@@ -118,7 +129,8 @@ class PopulationSimulationEngineTest {
 
         when(simulationEngine.run(
             anyString(),
-            any(SimulationRequest.class)
+            any(SimulationRequest.class),
+            any(Random.class)
         )).thenReturn(simulation);
 
         var result =
@@ -132,7 +144,8 @@ class PopulationSimulationEngineTest {
 
         verify(simulationEngine, times(2)).run(
             anyString(),
-            any(SimulationRequest.class)
+            any(SimulationRequest.class),
+            any(Random.class)
         );
     }
 
@@ -169,27 +182,30 @@ class PopulationSimulationEngineTest {
 
         when(simulationEngine.run(
             anyString(),
-            any(SimulationRequest.class)
+            any(SimulationRequest.class),
+            any(Random.class)
         )).thenReturn(simulation);
 
         populationSimulationEngine.run(request);
 
         verify(simulationEngine).run(
-            "virtual-user-1000",
-            new SimulationRequest(
+            eq("virtual-user-1000"),
+            eq(new SimulationRequest(
                 "Java",
                 20,
                 AnswerStrategy.PERFECT
-            )
+            )),
+            any(Random.class)
         );
 
         verify(simulationEngine).run(
-            "virtual-user-1001",
-            new SimulationRequest(
+            eq("virtual-user-1001"),
+            eq(new SimulationRequest(
                 "Java",
                 5,
                 AnswerStrategy.POOR
-            )
+            )),
+            any(Random.class)
         );
     }
 
@@ -232,7 +248,8 @@ class PopulationSimulationEngineTest {
 
         when(simulationEngine.run(
             anyString(),
-            any(SimulationRequest.class)
+            any(SimulationRequest.class),
+            any(Random.class)
         )).thenReturn(simulation);
 
         var result =
@@ -242,7 +259,8 @@ class PopulationSimulationEngineTest {
 
         verify(simulationEngine, never()).run(
             eq("virtual-user-1001"),
-            any(SimulationRequest.class)
+            any(SimulationRequest.class),
+            any(Random.class)
         );
     }
 
@@ -281,5 +299,132 @@ class PopulationSimulationEngineTest {
         assertTrue(result.simulations().isEmpty());
 
         verifyNoInteractions(simulationEngine);
+    }
+
+    @Test
+    void shouldReserveUsersUntilTheRunEnds() {
+
+        var request = createRequest();
+        var population = createPopulation();
+        var simulation = mockSimulation();
+
+        when(populationGenerator.generate(request)).thenReturn(population);
+
+        when(populationInitializationService.initialize(population))
+            .thenAnswer(call -> {
+                assertReservedButNotLocked();
+                return initialized(population, 2);
+            });
+
+        when(simulationEngine.run(any(), any(), any()))
+            .thenAnswer(call -> {
+                assertReservedButNotLocked();
+                return simulation;
+            });
+
+        populationSimulationEngine.run(request);
+
+        verify(simulationEngine, times(2)).run(any(), any(), any());
+        assertTrue(isFree("virtual-user-1000"));
+        assertTrue(isFree("virtual-user-1001"));
+    }
+
+    @Test
+    void shouldReleaseUsersAfterAnException() {
+
+        var request = createRequest();
+        var population = createPopulation();
+
+        when(populationGenerator.generate(request)).thenReturn(population);
+        when(populationInitializationService.initialize(population))
+            .thenThrow(new IllegalStateException("Broken"));
+
+        assertThrows(
+            IllegalStateException.class,
+            () -> populationSimulationEngine.run(request)
+        );
+
+        assertTrue(isFree("virtual-user-1000"));
+        assertTrue(isFree("virtual-user-1001"));
+    }
+
+    @Test
+    void shouldNotStartWithABusyUser() {
+
+        var request = createRequest();
+
+        when(populationGenerator.generate(request))
+            .thenReturn(createPopulation());
+
+        try (var other = virtualUserGuard.reserve("virtual-user-1001")) {
+
+            assertThrows(
+                ResponseStatusException.class,
+                () -> populationSimulationEngine.run(request)
+            );
+        }
+
+        verifyNoInteractions(
+            populationInitializationService, simulationEngine);
+        assertTrue(isFree("virtual-user-1000"));
+    }
+
+    /** The second user answers the same, also when the first one failed. */
+    @Test
+    void shouldKeepSeededAnswersWhenAnotherUserFails() {
+
+        var request = new PopulationRequest(
+            2, 1000, List.of("Java"), 1, null, 10, 42L);
+        var population = createPopulation();
+        var simulation = mockSimulation();
+        var draws = new ArrayList<Integer>();
+
+        when(populationGenerator.generate(request)).thenReturn(population);
+        when(populationInitializationService.initialize(population))
+            .thenReturn(initialized(population.subList(1, 2), 1));
+        when(simulationEngine.run(any(), any(), any()))
+            .thenAnswer(call -> {
+                draws.add(call.<Random>getArgument(2).nextInt());
+                return simulation;
+            });
+
+        var result = populationSimulationEngine.run(request);
+
+        int expected = ExperimentRandom.of(42L).sessionsOf(population)
+            .of(population.getLast(), 1).answers().nextInt();
+
+        assertEquals(List.of(expected), draws);
+        assertEquals(new ExecutionInfo(10, 1, 42L), result.execution());
+    }
+
+    /** From another thread, which a lock held by the run would block. */
+    private void assertReservedButNotLocked() throws Exception {
+
+        CompletableFuture.runAsync(() -> {
+            assertFalse(isFree("virtual-user-1000"));
+            assertFalse(isFree("virtual-user-1001"));
+            assertTrue(isFree("virtual-user-1002"));
+        }).get(10, TimeUnit.SECONDS);
+    }
+
+    private boolean isFree(String virtualUserId) {
+
+        try (var reservation = virtualUserGuard.reserve(virtualUserId)) {
+            return true;
+        } catch (ResponseStatusException exception) {
+            return false;
+        }
+    }
+
+    private static PopulationInitializationResult initialized(
+            List<VirtualUserProfile> users, int count) {
+
+        return new PopulationInitializationResult(
+            count, count, 0, 1,
+            users.stream()
+                .map(user -> new UserInitializationResult(
+                    user, InitializationStatus.COMPLETED, 1, ""))
+                .toList()
+        );
     }
 }

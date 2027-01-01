@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,6 +46,24 @@ class AnswerGeneratorTests {
         assertShare(counts, SimulatedAnswer.PERFECT, samples, 0.20);
         assertShare(counts, SimulatedAnswer.GOOD, samples, 0.50);
         assertShare(counts, SimulatedAnswer.POOR, samples, 0.30);
+    }
+
+    @Test
+    void mixedStrategyRepeatsWithTheSameRandomNumbers() {
+
+        assertThat(mixed(new Random(7))).isEqualTo(mixed(new Random(7)))
+            .isNotEqualTo(mixed(new Random(8)))
+            .contains(
+                SimulatedAnswer.PERFECT,
+                SimulatedAnswer.GOOD,
+                SimulatedAnswer.POOR);
+    }
+
+    private List<SimulatedAnswer> mixed(Random random) {
+        return IntStream.range(0, 50)
+            .mapToObj(i ->
+                answerGenerator.generate(AnswerStrategy.MIXED, random))
+            .toList();
     }
 
     private static void assertShare(
