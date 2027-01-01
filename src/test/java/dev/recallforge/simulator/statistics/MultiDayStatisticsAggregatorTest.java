@@ -27,10 +27,11 @@ class MultiDayStatisticsAggregatorTest {
             session(SimulationStatus.DAILY_LIMIT_REACHED, 1, 0.2, 5),
             session(SimulationStatus.NO_REVIEWS_DUE, 0, 0, 0),
             session(SimulationStatus.FAILED, 0, 0, 0)
-        ), 1, 250);
+        ), 1, 2, 250);
 
         assertThat(day.day()).isEqualTo(3);
         assertThat(day.simulatedDate()).isEqualTo(DATE);
+        assertThat(day.clocksMissingAfterSession()).isEqualTo(2);
         assertThat(day.usersAttempted()).isEqualTo(4);
         assertThat(day.successfulSessions()).isEqualTo(3);
         assertThat(day.failedSessions()).isEqualTo(1);
@@ -49,7 +50,7 @@ class MultiDayStatisticsAggregatorTest {
     void doesNotCountAQueueThatRanOutDuringTheSession() {
 
         var day = aggregator.aggregateDay(1, DATE, List.of(
-            session(SimulationStatus.NO_REVIEWS_DUE, 2, 0.8, 20)), 0, 1);
+            session(SimulationStatus.NO_REVIEWS_DUE, 2, 0.8, 20)), 0, 0, 1);
 
         assertThat(day.usersWithNoDueReviews()).isZero();
     }
@@ -58,10 +59,10 @@ class MultiDayStatisticsAggregatorTest {
     void weighsTheTotalAverageByReviews() {
 
         var busy = aggregator.aggregateDay(1, DATE, List.of(
-            session(SimulationStatus.COMPLETED, 9, 1.0, 90)), 1, 10);
+            session(SimulationStatus.COMPLETED, 9, 1.0, 90)), 1, 0, 10);
         var quiet = aggregator.aggregateDay(2, DATE.plusDays(1), List.of(
             session(SimulationStatus.COMPLETED, 1, 0.0, 1),
-            session(SimulationStatus.NO_REVIEWS_DUE, 0, 0, 0)), 0, 10);
+            session(SimulationStatus.NO_REVIEWS_DUE, 0, 0, 0)), 0, 0, 10);
 
         var total = aggregator.aggregate(List.of(busy, quiet), 500);
 

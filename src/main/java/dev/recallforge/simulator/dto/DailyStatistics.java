@@ -24,6 +24,13 @@ public record DailyStatistics(
     long xpEarned,
 
     int clockRecoveries,
+
+    // Clocks RecallForge reported as missing after the session. The next day
+    // restores them; after the last day nothing does.
+    int clocksMissingAfterSession,
+
+    // Wall clock from the start of the day until all its sessions ended,
+    // without the snapshots.
     long durationMs,
 
     Map<SimulationStatus, Long> statusCounts

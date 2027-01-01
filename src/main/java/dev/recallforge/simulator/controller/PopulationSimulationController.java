@@ -5,8 +5,6 @@ import java.util.function.Supplier;
 
 import jakarta.validation.Valid;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -23,9 +21,6 @@ import dev.recallforge.simulator.service.PopulationExecutionGuard;
 @RestController
 @RequestMapping("/api/simulator/population")
 public class PopulationSimulationController {
-
-    private static final Logger log =
-        LoggerFactory.getLogger(PopulationSimulationController.class);
 
     private final PopulationSimulationEngine
         populationSimulationEngine;
@@ -71,15 +66,6 @@ public class PopulationSimulationController {
             @Valid @RequestBody MultiDayPopulationRequest request) {
 
         checkConcurrency(request.population());
-
-        if (request.population().concurrency() > 1) {
-
-            log.warn(
-                "Concurrency {} requested, but multi-day users are still "
-                    + "simulated one after the other",
-                request.population().concurrency()
-            );
-        }
 
         return runExclusively(
             () -> multiDaySimulationEngine.run(request)

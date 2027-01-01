@@ -179,6 +179,65 @@ class PopulationTaskRunnerTest {
     }
 
     @Test
+    void aResultCanEndTheRunOnTheCallingThread() {
+
+        var started = new ArrayList<Integer>();
+
+        var results = runner.run(numbers(5), 1, number -> {
+            started.add(number);
+            return number;
+        }, result -> result.value() == 1, result -> {});
+
+        assertThat(started).containsExactly(0, 1);
+        assertThat(results).extracting(TaskResult::index)
+            .containsExactly(0, 1);
+    }
+
+    /**
+     * Task 0 is still running when the result of task 1 ends the run, and
+     * only finishes once that is known. Its result isn't lost.
+     */
+    @Test
+    void admitsNoTaskAfterAResultEndedTheRun() {
+
+        var firstStarted = new CountDownLatch(1);
+        var runEnded = new CountDownLatch(1);
+        var started = new CopyOnWriteArrayList<Integer>();
+
+        var results = runner.run(numbers(50), 2, number -> {
+            started.add(number);
+            if (number == 0) {
+                firstStarted.countDown();
+                await(runEnded);
+            } else {
+                await(firstStarted);
+            }
+            return number;
+        }, result -> result.index() == 1, result -> {
+            // Reported after the stop flag was published.
+            if (result.index() == 1) {
+                runEnded.countDown();
+            }
+        });
+
+        assertThat(started).containsExactlyInAnyOrder(0, 1);
+        assertThat(results).extracting(TaskResult::value)
+            .containsExactly(0, 1);
+    }
+
+    @Test
+    void aBrokenStopConditionStopsTheRun() {
+
+        for (int concurrency : List.of(1, 2)) {
+            assertThatThrownBy(() -> runner.run(
+                numbers(50), concurrency, number -> number,
+                result -> {
+                    throw new IllegalStateException("Condition");
+                }, result -> {})).hasMessage("Condition");
+        }
+    }
+
+    @Test
     void aBrokenCallbackStopsTheRun() {
 
         var started = new AtomicInteger();

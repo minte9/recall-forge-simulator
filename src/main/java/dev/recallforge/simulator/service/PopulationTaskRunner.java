@@ -3,6 +3,7 @@ package dev.recallforge.simulator.service;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -11,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,10 +65,34 @@ public class PopulationTaskRunner {
             Function<T, R> task,
             Consumer<TaskResult<R>> onCompleted) {
 
+        return run(items, concurrency, task, result -> false, onCompleted);
+    }
+
+    /**
+     * Like the other run, but a task's result can end it. The results of all
+     * admitted tasks are returned; those of the others are left out, so use
+     * {@link TaskResult#index}.
+     *
+     * A task is admitted when it finds the stop flag unset, just before it
+     * starts. The flag is published on the worker that got the result, before
+     * that worker looks for another task. From then on no task is admitted;
+     * tasks admitted before finish normally.
+     *
+     * @param endsRun called on the worker's thread, so it must not use
+     *     anything shared
+     */
+    public <T, R> List<TaskResult<R>> run(
+            List<T> items,
+            int concurrency,
+            Function<T, R> task,
+            Predicate<TaskResult<R>> endsRun,
+            Consumer<TaskResult<R>> onCompleted) {
+
         int workers = workers(concurrency, items.size());
 
         if (workers > 1) {
-            return new PooledRun<>(items, task, onCompleted).run(workers);
+            return new PooledRun<>(items, task, endsRun, onCompleted)
+                .run(workers);
         }
 
         List<TaskResult<R>> results = new ArrayList<>(items.size());
@@ -77,6 +103,10 @@ public class PopulationTaskRunner {
 
             results.add(result);
             onCompleted.accept(result);
+
+            if (endsRun.test(result)) {
+                break;
+            }
         }
 
         return results;
@@ -92,17 +122,21 @@ public class PopulationTaskRunner {
         }
     }
 
-    /** Workers share only the stop flag; the rest is the calling thread's. */
+    /** Workers share only the two flags; the rest is the calling thread's. */
     private static final class PooledRun<T, R> {
 
         private final List<T> items;
         private final Function<T, R> task;
+        private final Predicate<TaskResult<R>> endsRun;
         private final Consumer<TaskResult<R>> onCompleted;
 
         // Checked by each task when it starts, so a queued task is skipped
         // and a running one keeps its result. Future.cancel can't tell the
         // two apart.
         private final AtomicBoolean stopped = new AtomicBoolean();
+
+        // Stopped by a result, so leaving out tasks is what was asked for.
+        private volatile boolean endedByResult;
 
         private final List<TaskResult<R>> results;
 
@@ -113,10 +147,12 @@ public class PopulationTaskRunner {
         PooledRun(
                 List<T> items,
                 Function<T, R> task,
+                Predicate<TaskResult<R>> endsRun,
                 Consumer<TaskResult<R>> onCompleted) {
 
             this.items = items;
             this.task = task;
+            this.endsRun = endsRun;
             this.onCompleted = onCompleted;
             this.results =
                 new ArrayList<>(Collections.nCopies(items.size(), null));
@@ -152,13 +188,13 @@ public class PopulationTaskRunner {
             if (fatal instanceof RuntimeException exception) {
                 throw exception;
             }
-            if (skipped > 0) {
+            if (skipped > 0 && !endedByResult) {
                 throw new IllegalStateException(
                     "Interrupted before " + skipped + " of "
                         + items.size() + " tasks were started");
             }
 
-            return results;
+            return results.stream().filter(Objects::nonNull).toList();
         }
 
         private int submit(
@@ -191,10 +227,20 @@ public class PopulationTaskRunner {
             }
 
             try {
-                return execute(index, items.get(index), task);
-            } catch (Error error) {
+
+                TaskResult<R> result =
+                    execute(index, items.get(index), task);
+
+                if (endsRun.test(result)) {
+                    endedByResult = true;
+                    stopped.set(true);
+                }
+
+                return result;
+
+            } catch (RuntimeException | Error problem) {
                 stopped.set(true);
-                throw error;
+                throw problem;
             }
         }
 

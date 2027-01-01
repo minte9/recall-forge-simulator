@@ -188,17 +188,17 @@ Both population endpoints take two optional fields, next to `userCount`. The
 
 ### Concurrency
 
-`population/run` first initializes all users, then runs one session for each.
-Both phases work on up to `concurrency` users at the same time; the requests of
-one user always stay in sequence. Results are in the order of the user IDs.
-**Multi-day runs still simulate users one after the other**, whatever was
-requested.
+Both endpoints first initialize all users and then run their sessions, one per
+user, or one per user and day. Up to `concurrency` users are worked on at the
+same time; the requests of one user always stay in sequence. Results are in the
+order of the user IDs. A multi-day run only starts a day when every session of
+the previous one has ended.
 
 | `execution` field | Meaning |
 |-------------------|---------|
 | `requestedConcurrency` | As in the request |
 | `initializationConcurrency` | Workers of the initialization: never more than there are users |
-| `effectiveConcurrency` | Workers of the review sessions: never more than there are initialized users, 0 if no session ran |
+| `effectiveConcurrency` | Workers of the review sessions, on each day: never more than there are users to simulate, 0 if no session ran |
 
 These are capacities, not measurements. They say how many users could be worked
 on at once; the peak that was really reached is not measured and can be lower,
@@ -206,6 +206,10 @@ for example when sessions are very short.
 
 A user that fails doesn't stop the others. Requests that may have been carried
 out, such as an answer whose response was lost, are never sent again.
+
+If the request's own thread is interrupted, such as when the simulator is shut
+down, sessions that are running still finish, but the run may end with an error
+and without a result. There is no endpoint to cancel a run.
 
 ### Seeds
 
@@ -248,7 +252,9 @@ daily limits and rewards run on simulated days.
 
 - Users are created and import their starter packs once, at real time. Day one
   is the next calendar day; every session starts at `SIMULATOR_SESSION_TIME`.
-- Days and users run one after the other.
+- Days run one after the other. Within a day, up to `concurrency` users run at
+  the same time, each advancing the clock, doing the session and checking the
+  clock again.
 - Use new user IDs for each run. Users whose clock is already ahead are listed
   in `excludedUsers`.
 - Limits: 100 users, 180 days, and 1,000 users multiplied by days.
@@ -260,10 +266,34 @@ A `FAILED` session only counts for that user and day. The whole run stops, with
 unavailable or a clock can't be trusted. Both cases return HTTP 200, so check
 `status`.
 
+When a run stops, sessions that are already running finish and are included; no
+other user and no later day is started. Which users the last day covers then
+depends on timing. If several problems occur on the same day, `abortReason`
+gives `CLOCK_INCONSISTENT` before others, and the log has all of them.
+
 RecallForge keeps clocks in memory. If it restarts between sessions, the
 simulator restores them and counts it in `clockRecoveries`. If a session may
 have run on a reset clock, the run stops, because its reviews may have the wrong
 date.
+
+`clocksMissingAfterSession` counts, per day, the clocks that RecallForge
+reported as missing when the simulator checked them after the session. Such a
+clock is **not verified**. No review can have a wrong date, as RecallForge
+refuses to work without the clock, and the next day restores it. After the last
+day nothing does: the run is still `COMPLETED`, but those clocks stay missing and
+the final snapshots of their users fail.
+
+### Durations
+
+All durations are wall-clock time. None is a sum of session durations, which
+overlap when users run at the same time.
+
+| Field | Covers |
+|-------|--------|
+| `days[].durationMs` | From the start of the day until all its sessions, with their clock checks, have ended. No snapshots |
+| `statistics.durationMs` | From opening the clocks until the last day ended, minus the time spent reading snapshots. The clock checks after snapshots are included, so it is a bit more than the days together |
+| `learning.timing.analyticsDurationMs` | Reading snapshots, one user at a time and never during sessions |
+| `totalDurationMs` | The whole run, with the initialization |
 
 ## Learning statistics
 
@@ -272,7 +302,8 @@ whole population and of each learner profile over time.
 
 - Snapshots are taken before day one (day 0), every `snapshotIntervalDays` days
   (optional, next to `days`; default 7, `0` for none in between) and after the
-  last day. They follow the user's session of that day and never move a clock.
+  last day. They are read one user at a time, after all sessions of that day,
+  and never move a clock.
 - Each one is a login of its own with one dashboard request per category and one
   topics request.
 - `comparison` goes from the initial snapshot to the latest one that reached
@@ -284,6 +315,10 @@ whole population and of each learner profile over time.
 - Snapshot `status`: `COMPLETE`, `PARTIAL` (some users failed), `FAILED` (all
   did) or `INTERRUPTED` (the run stopped first). `latestIsFinal` is `false`
   when the comparison doesn't reach the last day.
+- If a run stops during the sessions of a scheduled day, that day has no
+  snapshots: it is `INTERRUPTED` with 0 `users` and `null` figures. That means
+  unknown, not zero progress, and `comparison` uses an earlier day, or is `null`
+  without one.
 
 A value that can't be calculated is `null`, not 0. `users`, `totalTopics`,
 `observedReviewedTopics`, `topicsWithObservedInterval` and `completedReviews`

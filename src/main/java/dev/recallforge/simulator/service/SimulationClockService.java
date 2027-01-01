@@ -104,9 +104,11 @@ public class SimulationClockService {
     /**
      * Checks that a finished session ran on the expected timeline.
      *
-     * A clock reported as missing passes: RecallForge refused every learning
-     * request without it, so no review got a wrong date, and the next advance
-     * restores it. A clock silently back at real time does not pass.
+     * A clock reported as missing can't be verified, but doesn't stop the run
+     * either: RecallForge refuses every learning request without it, so no
+     * review got a wrong date, and the next advance restores it. After the
+     * last day there is no next advance. A clock silently back at real time
+     * does stop the run.
      *
      * @return the date the clock is on, empty if it is missing
      */

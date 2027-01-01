@@ -29,6 +29,8 @@ import dev.recallforge.simulator.model.VirtualUserProfile;
 import dev.recallforge.simulator.service.LearningSnapshotService;
 import dev.recallforge.simulator.service.LearningTracker;
 import dev.recallforge.simulator.service.PopulationInitializationService;
+import dev.recallforge.simulator.service.PopulationTaskRunner;
+import dev.recallforge.simulator.service.PopulationTaskRunner.TaskResult;
 import dev.recallforge.simulator.service.SimulationAbortedException;
 import dev.recallforge.simulator.service.SimulationCalendar;
 import dev.recallforge.simulator.service.SimulationClockService;
@@ -37,16 +39,22 @@ import dev.recallforge.simulator.statistics.LearningStatisticsAggregator;
 import dev.recallforge.simulator.statistics.MultiDayStatisticsAggregator;
 
 /**
- * Runs one session per user per simulated day, one after the other. Users are
- * initialized once, at real time; day one is the next calendar day, so every
- * day, the first included, starts by advancing to the session time.
+ * Runs one session per user per simulated day. Users are initialized once, at
+ * real time; day one is the next calendar day, so every day, the first
+ * included, starts by advancing to the session time.
+ *
+ * On each day, up to the requested number of users run at the same time. A
+ * day only starts when nothing of the previous one is running anymore. The
+ * workers get immutable input and return a {@link UserDay}; clocks, results
+ * and the learning history are only touched by the calling thread.
  *
  * A failed session only affects that user and day. When RecallForge or a clock
- * can't be relied on, the whole run stops and returns what it has.
+ * can't be relied on, the whole run stops and returns what it has, with the
+ * sessions that were already running.
  *
- * Learning snapshots are read before day one and after the sessions of the
- * scheduled days. They never move a clock, and their time is left out of the
- * execution statistics.
+ * Learning snapshots are read one user at a time, before day one and after all
+ * sessions of the scheduled days. They never move a clock, and their time is
+ * left out of the execution statistics.
  *
  * All users stay reserved for the whole run, also between their sessions.
  */
@@ -66,6 +74,23 @@ public class MultiDaySimulationEngine {
     private final LearningSnapshotService snapshotService;
     private final LearningStatisticsAggregator learningAggregator;
     private final VirtualUserGuard virtualUserGuard;
+    private final PopulationTaskRunner taskRunner;
+
+    /**
+     * What one user's task of one day found out.
+     *
+     * @param clock the last one known to be right
+     * @param session null if the clock couldn't be advanced
+     * @param clockMissing it was gone after the session
+     * @param abort why the whole run has to stop, or null
+     */
+    private record UserDay(
+        UserClock clock,
+        boolean recovered,
+        SimulationResult session,
+        boolean clockMissing,
+        SimulationAbortedException abort
+    ) {}
 
     public MultiDaySimulationEngine(
             PopulationGenerator populationGenerator,
@@ -77,7 +102,8 @@ public class MultiDaySimulationEngine {
             MultiDayStatisticsAggregator statisticsAggregator,
             LearningSnapshotService snapshotService,
             LearningStatisticsAggregator learningAggregator,
-            VirtualUserGuard virtualUserGuard) {
+            VirtualUserGuard virtualUserGuard,
+            PopulationTaskRunner taskRunner) {
 
         this.populationGenerator = populationGenerator;
         this.populationInitializationService =
@@ -89,6 +115,7 @@ public class MultiDaySimulationEngine {
         this.snapshotService = snapshotService;
         this.learningAggregator = learningAggregator;
         this.virtualUserGuard = virtualUserGuard;
+        this.taskRunner = taskRunner;
     }
 
     public MultiDaySimulationResult run(
@@ -97,9 +124,11 @@ public class MultiDaySimulationEngine {
         long startedAt = System.nanoTime();
 
         log.info(
-            "Starting multi-day simulation: {} users, {} days",
+            "Starting multi-day simulation: {} users, {} days, "
+                + "concurrency {}",
             request.population().userCount(),
-            request.days()
+            request.days(),
+            request.population().concurrency()
         );
 
         List<VirtualUserProfile> population =
@@ -119,12 +148,15 @@ public class MultiDaySimulationEngine {
             List<VirtualUserProfile> population,
             long startedAt) {
 
+        int concurrency = request.population().concurrency();
+
         ExperimentRandom.Sessions random =
             ExperimentRandom.of(request.population().seed())
                 .sessionsOf(population);
 
         PopulationInitializationResult initialization =
-            populationInitializationService.initialize(population);
+            populationInitializationService.initialize(
+                population, concurrency);
 
         List<ExcludedUser> excludedUsers = new ArrayList<>();
         List<DailyStatistics> days = new ArrayList<>();
@@ -167,7 +199,8 @@ public class MultiDaySimulationEngine {
                     clocks,
                     days,
                     learning,
-                    random
+                    random,
+                    concurrency
                 );
 
                 completedDays++;
@@ -185,6 +218,8 @@ public class MultiDaySimulationEngine {
             );
         }
 
+        // Snapshots are read on this thread, while no session is running, so
+        // their time is a separate part of the wall clock.
         MultiDayStatistics statistics =
             statisticsAggregator.aggregate(
                 days,
@@ -229,9 +264,15 @@ public class MultiDaySimulationEngine {
                 totalDurationMs
             ),
             totalDurationMs,
-            ExecutionInfo.sequential(
-                request.population(),
-                statistics.sessionsAttempted() > 0
+            new ExecutionInfo(
+                concurrency,
+                PopulationTaskRunner.workers(
+                    concurrency, population.size()),
+                statistics.sessionsAttempted() == 0
+                    ? 0
+                    : PopulationTaskRunner.workers(
+                        concurrency, learning.users().size()),
+                request.population().seed()
             )
         );
     }
@@ -273,6 +314,12 @@ public class MultiDaySimulationEngine {
             LearningTracker learning) {
 
         learning.startRound(0, date);
+        takeSnapshots(clocks, learning);
+    }
+
+    private void takeSnapshots(
+            Map<VirtualUserProfile, UserClock> clocks,
+            LearningTracker learning) {
 
         clocks.forEach((user, clock) -> learning.snapshot(
             user,
@@ -287,83 +334,176 @@ public class MultiDaySimulationEngine {
             Map<VirtualUserProfile, UserClock> clocks,
             List<DailyStatistics> days,
             LearningTracker learning,
-            ExperimentRandom.Sessions random) {
+            ExperimentRandom.Sessions random,
+            int concurrency) {
 
         long startedAt = System.nanoTime();
-        long snapshotMsBefore = learning.collectionMs();
 
+        // Before the sessions, so that a day they cut short still shows up
+        // as an interrupted round.
         if (learning.isScheduled(day)) {
             learning.startRound(day, date);
         }
 
         Instant sessionStart = calendar.sessionStart(date);
 
-        List<SimulationResult> sessions =
-            new ArrayList<>(clocks.size());
+        List<VirtualUserProfile> users = List.copyOf(clocks.keySet());
+        Map<VirtualUserProfile, UserClock> clocksBefore =
+            Map.copyOf(clocks);
 
+        // The barrier: returns when no task of this day is running anymore.
+        List<TaskResult<UserDay>> results = taskRunner.run(
+            users,
+            concurrency,
+            user -> runUserDay(
+                user, clocksBefore.get(user), sessionStart, day, random),
+            result -> result.isFailed() || result.value().abort() != null,
+            result -> logProblem(users.get(result.index()), day, result)
+        );
+
+        long durationMs = elapsedMs(startedAt);
+
+        List<SimulationResult> sessions = new ArrayList<>(results.size());
+        List<SimulationAbortedException> aborts = new ArrayList<>();
+        Exception unexpected = null;
         int clockRecoveries = 0;
+        int missingClocks = 0;
 
-        try {
+        for (TaskResult<UserDay> result : results) {
 
-            for (var entry : clocks.entrySet()) {
-
-                var advancement = clockService.advanceTo(
-                    entry.getValue(), sessionStart);
-
-                entry.setValue(advancement.clock());
-
-                if (advancement.recovered()) {
-                    clockRecoveries++;
-                }
-
-                VirtualUserProfile user = entry.getKey();
-
-                SimulationResult session = populationSimulationEngine
-                    .simulateUser(user, random.of(user, day))
-                    .simulation();
-
-                sessions.add(session);
-                learning.addSession(user, session, date);
-
-                // Also tells a user's failed session from an outage.
-                if (learning.isScheduled(day)) {
-                    learning.snapshot(
-                        user,
-                        () -> clockService.verifyAfterSession(
-                            advancement.clock())
-                    );
-                } else {
-                    clockService.verifyAfterSession(advancement.clock());
-                }
+            if (result.isFailed()) {
+                unexpected = unexpected == null
+                    ? result.failure() : unexpected;
+                continue;
             }
 
-        } finally {
+            VirtualUserProfile user = users.get(result.index());
+            UserDay userDay = result.value();
 
-            DailyStatistics statistics =
-                statisticsAggregator.aggregateDay(
-                    day,
-                    date,
-                    sessions,
-                    clockRecoveries,
-                    elapsedMs(startedAt)
-                        - (learning.collectionMs() - snapshotMsBefore)
-                );
+            clocks.put(user, userDay.clock());
+            clockRecoveries += userDay.recovered() ? 1 : 0;
+            missingClocks += userDay.clockMissing() ? 1 : 0;
 
-            days.add(statistics);
+            if (userDay.session() != null) {
+                sessions.add(userDay.session());
+                learning.addSession(user, userDay.session(), date);
+            }
+            if (userDay.abort() != null) {
+                aborts.add(userDay.abort());
+            }
+        }
 
-            log.info(
-                "Day {} ({}): Users={} Failed={} Reviews={} "
-                    + "NoReviewsDue={} AverageScore={} XP={}",
+        DailyStatistics statistics = statisticsAggregator.aggregateDay(
+            day,
+            date,
+            sessions,
+            clockRecoveries,
+            missingClocks,
+            durationMs
+        );
+
+        days.add(statistics);
+
+        log.info(
+            "Day {} ({}): Users={} Failed={} Reviews={} "
+                + "NoReviewsDue={} AverageScore={} XP={} MissingClocks={}",
+            day,
+            date,
+            statistics.usersAttempted(),
+            statistics.failedSessions(),
+            statistics.completedReviews(),
+            statistics.usersWithNoDueReviews(),
+            statistics.averageScore(),
+            statistics.xpEarned(),
+            missingClocks
+        );
+
+        // An abort returns the results so far, so it goes first.
+        if (!aborts.isEmpty()) {
+            throw mostSerious(aborts);
+        }
+        if (unexpected != null) {
+            throw unexpected instanceof RuntimeException exception
+                ? exception
+                : new IllegalStateException(unexpected);
+        }
+
+        if (learning.isScheduled(day)) {
+            takeSnapshots(clocks, learning);
+        }
+    }
+
+    // On a worker's thread, which is also where unseeded random numbers have
+    // to be taken. Must not touch anything shared.
+    private UserDay runUserDay(
+            VirtualUserProfile user,
+            UserClock clock,
+            Instant sessionStart,
+            int day,
+            ExperimentRandom.Sessions random) {
+
+        SimulationClockService.Advancement advancement;
+
+        try {
+            advancement = clockService.advanceTo(clock, sessionStart);
+        } catch (SimulationAbortedException abort) {
+            return new UserDay(clock, false, null, false, abort);
+        }
+
+        SimulationResult session = populationSimulationEngine
+            .simulateUser(user, random.of(user, day))
+            .simulation();
+
+        boolean clockMissing = false;
+        SimulationAbortedException abort = null;
+
+        // Also tells a user's failed session from an outage.
+        try {
+            clockMissing = clockService
+                .verifyAfterSession(advancement.clock()).isEmpty();
+        } catch (SimulationAbortedException exception) {
+            abort = exception;
+        }
+
+        return new UserDay(
+            advancement.clock(),
+            advancement.recovered(),
+            session,
+            clockMissing,
+            abort
+        );
+    }
+
+    private void logProblem(
+            VirtualUserProfile user,
+            int day,
+            TaskResult<UserDay> result) {
+
+        Exception problem = result.isFailed()
+            ? result.failure()
+            : result.value().abort();
+
+        if (problem != null) {
+
+            log.error(
+                "User {} stops the simulation on day {}",
+                user.virtualUserId(),
                 day,
-                date,
-                statistics.usersAttempted(),
-                statistics.failedSessions(),
-                statistics.completedReviews(),
-                statistics.usersWithNoDueReviews(),
-                statistics.averageScore(),
-                statistics.xpEarned()
+                problem
             );
         }
+    }
+
+    // A wrong clock may have put reviews on wrong dates, which an outage
+    // that happened at the same time must not hide.
+    private static SimulationAbortedException mostSerious(
+            List<SimulationAbortedException> aborts) {
+
+        return aborts.stream()
+            .filter(abort ->
+                abort.getReason() == AbortReason.CLOCK_INCONSISTENT)
+            .findFirst()
+            .orElse(aborts.getFirst());
     }
 
     private long elapsedMs(long startedAt) {

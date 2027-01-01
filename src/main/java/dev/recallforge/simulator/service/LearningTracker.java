@@ -24,6 +24,8 @@ import dev.recallforge.simulator.model.VirtualUserProfile;
  * The learning snapshots of one multi-day run. A snapshot that can't be
  * collected is recorded and the run goes on; a clock that can't be trusted
  * still stops it.
+ *
+ * Only for the thread that coordinates the run, never for its workers.
  */
 public class LearningTracker {
 

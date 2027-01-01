@@ -123,14 +123,15 @@ public class PopulationSimulationEngine {
             request.concurrency(),
             // The random numbers have to be taken on the worker's thread.
             user -> simulateUser(user, random.of(user, 1)),
-            result -> logProgress(
-                initializedUsers, result, completed.incrementAndGet())
+            result -> log.info(
+                "Population progress: {}/{} User={} Status={}",
+                completed.incrementAndGet(),
+                initializedUsers.size(),
+                result.value().user().virtualUserId(),
+                result.value().simulation().status()
+            )
         ).stream()
-            .map(result -> result.isFailed()
-                ? failedSession(
-                    initializedUsers.get(result.index()),
-                    result.failure())
-                : result.value())
+            .map(TaskResult::value)
             .toList();
 
         long simulationDurationMs =
@@ -176,32 +177,6 @@ public class PopulationSimulationEngine {
         );
     }
 
-    private void logProgress(
-            List<VirtualUserProfile> users,
-            TaskResult<UserSimulationResult> result,
-            int completed) {
-
-        String virtualUserId = users.get(result.index()).virtualUserId();
-
-        if (result.isFailed()) {
-            log.error(
-                "Session failed unexpectedly for user {}",
-                virtualUserId,
-                result.failure()
-            );
-        }
-
-        log.info(
-            "Population progress: {}/{} User={} Status={}",
-            completed,
-            users.size(),
-            virtualUserId,
-            result.isFailed()
-                ? SimulationStatus.FAILED
-                : result.value().simulation().status()
-        );
-    }
-
     // For an exception the session didn't handle itself, so nothing is known
     // about its category, queue or reviews.
     private UserSimulationResult failedSession(
@@ -229,8 +204,31 @@ public class PopulationSimulationEngine {
         );
     }
 
-    /** One learning session, using the user's profile. */
+    /**
+     * One learning session, using the user's profile. Every exception becomes
+     * a failed session, so it can't affect other users.
+     */
     public UserSimulationResult simulateUser(
+            VirtualUserProfile user,
+            SessionRandom random) {
+
+        try {
+
+            return runSession(user, random);
+
+        } catch (Exception exception) {
+
+            log.error(
+                "Session failed unexpectedly for user {}",
+                user.virtualUserId(),
+                exception
+            );
+
+            return failedSession(user, exception);
+        }
+    }
+
+    private UserSimulationResult runSession(
             VirtualUserProfile user,
             SessionRandom random) {
 

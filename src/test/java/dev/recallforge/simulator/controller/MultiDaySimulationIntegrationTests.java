@@ -301,12 +301,14 @@ class MultiDaySimulationIntegrationTests {
     }
 
     @Test
-    void acceptsConcurrencyButStaysSequentialForNow() throws Exception {
+    void reportsNoMoreWorkersThanUsers() throws Exception {
 
         post(seeded(1, 1, 10, 42))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.execution.requestedConcurrency").value(10))
-            .andExpect(jsonPath("$.execution.effectiveConcurrency").value(1))
+            .andExpect(
+                jsonPath("$.execution.initializationConcurrency").value(4))
+            .andExpect(jsonPath("$.execution.effectiveConcurrency").value(4))
             .andExpect(jsonPath("$.execution.seed").value(42));
     }
 

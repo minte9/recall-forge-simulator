@@ -211,7 +211,8 @@ class LearningProgressionIntegrationTests {
             if (request.equals(TOPICS)) {
                 reads[0]++;
             }
-            // Down after the first user's snapshot on day two.
+            // Down after the first user's snapshot on day two, when all
+            // sessions of that day have ended.
             return reads[0] >= 5 && !request.equals(TOPICS)
                 && !request.startsWith("GET /api/simulation/time")
                 && !request.equals("POST /logout")
@@ -220,15 +221,17 @@ class LearningProgressionIntegrationTests {
 
         run(3, 2, "\"snapshotIntervalDays\":1,", "\"Java\"")
             .andExpect(jsonPath("$.status").value("ABORTED"))
-            .andExpect(jsonPath("$.completedDays").value(1))
-            .andExpect(jsonPath("$.learning.snapshots.length()").value(3))
+            .andExpect(jsonPath("$.completedDays").value(2))
+            .andExpect(jsonPath("$.learning.snapshots.length()").value(4))
             .andExpect(jsonPath("$.learning.snapshots[2].status")
+                .value("PARTIAL"))
+            .andExpect(jsonPath("$.learning.snapshots[3].status")
                 .value("INTERRUPTED"))
-            .andExpect(jsonPath("$.learning.comparison.latestDay").value(1))
+            .andExpect(jsonPath("$.learning.comparison.latestDay").value(2))
             .andExpect(jsonPath("$.learning.comparison.latestIsFinal")
                 .value(false))
             .andExpect(jsonPath("$.learning.snapshotCoverage.notReached")
-                .value(3));
+                .value(2));
     }
 
     private ResultActions run(

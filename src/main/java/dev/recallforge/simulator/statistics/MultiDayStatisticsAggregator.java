@@ -21,6 +21,7 @@ public class MultiDayStatisticsAggregator {
             LocalDate simulatedDate,
             List<SimulationResult> sessions,
             int clockRecoveries,
+            int clocksMissingAfterSession,
             long durationMs) {
 
         Map<SimulationStatus, Long> statusCounts =
@@ -64,6 +65,7 @@ public class MultiDayStatisticsAggregator {
             average(scoreSum, completedReviews),
             xpEarned,
             clockRecoveries,
+            clocksMissingAfterSession,
             durationMs,
             statusCounts
         );

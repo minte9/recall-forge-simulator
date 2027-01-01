@@ -3,17 +3,26 @@ package dev.recallforge.simulator.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.*;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.mockito.InOrder;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -24,6 +33,7 @@ import dev.recallforge.simulator.generator.PopulationGenerator;
 import dev.recallforge.simulator.model.*;
 import dev.recallforge.simulator.service.LearningSnapshotService;
 import dev.recallforge.simulator.service.PopulationInitializationService;
+import dev.recallforge.simulator.service.PopulationTaskRunner;
 import dev.recallforge.simulator.service.SimulationAbortedException;
 import dev.recallforge.simulator.service.SimulationCalendar;
 import dev.recallforge.simulator.service.SimulationClockService;
@@ -33,6 +43,7 @@ import dev.recallforge.simulator.statistics.LearningStatisticsAggregator;
 import dev.recallforge.simulator.statistics.MultiDayStatisticsAggregator;
 
 /** Scheduling only: which user advances to what time, in what order. */
+@Timeout(60)
 class MultiDaySimulationEngineTest {
 
     private static final VirtualUserProfile A = user("virtual-user-0001");
@@ -56,12 +67,13 @@ class MultiDaySimulationEngineTest {
             new MultiDayStatisticsAggregator(),
             mock(LearningSnapshotService.class),
             new LearningStatisticsAggregator(),
-            guard);
+            guard,
+            new PopulationTaskRunner());
 
     @BeforeEach
     void setUp() {
         when(generator.generate(any())).thenReturn(List.of(A, B));
-        when(initialization.initialize(any())).thenReturn(
+        when(initialization.initialize(any(), anyInt())).thenReturn(
             new PopulationInitializationResult(2, 2, 0, 1, List.of(
                 initialized(A), initialized(B))));
         when(clocks.advanceTo(any(), any())).thenAnswer(call ->
@@ -80,7 +92,7 @@ class MultiDaySimulationEngineTest {
 
         InOrder order = inOrder(generator, initialization, clocks, sessions);
         order.verify(generator).generate(any());
-        order.verify(initialization).initialize(List.of(A, B));
+        order.verify(initialization).initialize(List.of(A, B), 1);
 
         for (String start : List.of(
                 "2027-01-02T07:00:00Z", "2027-01-03T07:00:00Z")) {
@@ -90,7 +102,11 @@ class MultiDaySimulationEngineTest {
                         .equals(user.virtualUserId())),
                     eq(Instant.parse(start)));
                 order.verify(sessions).simulateUser(eq(user), any());
-                order.verify(clocks).verifyAfterSession(any());
+                // After everyone's session of the last day, both users are
+                // checked again with their final snapshots.
+                boolean last = user == B && start.startsWith("2027-01-03");
+                order.verify(clocks, times(last ? 3 : 1))
+                    .verifyAfterSession(any());
             }
         }
 
@@ -174,9 +190,13 @@ class MultiDaySimulationEngineTest {
         openAt(A, LocalDate.of(2027, 1, 1));
         openAt(B, LocalDate.of(2027, 1, 1));
 
-        List<Integer> draws = new ArrayList<>();
+        Map<String, List<Integer>> draws = new ConcurrentHashMap<>();
         when(sessions.simulateUser(any(), any())).thenAnswer(call -> {
-            draws.add(call.<SessionRandom>getArgument(1).answers().nextInt());
+            draws.computeIfAbsent(
+                    call.<VirtualUserProfile>getArgument(0).virtualUserId(),
+                    id -> new CopyOnWriteArrayList<>())
+                .add(call.<SessionRandom>getArgument(1)
+                    .answers().nextInt());
             return new UserSimulationResult(call.getArgument(0), session());
         });
 
@@ -186,13 +206,185 @@ class MultiDaySimulationEngineTest {
             null));
 
         var expected = ExperimentRandom.of(42L).sessionsOf(List.of(A, B));
-        assertThat(draws).containsExactly(
-            expected.of(A, 1).answers().nextInt(),
-            expected.of(B, 1).answers().nextInt(),
-            expected.of(A, 2).answers().nextInt(),
-            expected.of(B, 2).answers().nextInt());
+        for (VirtualUserProfile user : List.of(A, B)) {
+            assertThat(draws.get(user.virtualUserId())).containsExactly(
+                expected.of(user, 1).answers().nextInt(),
+                expected.of(user, 2).answers().nextInt());
+        }
         assertThat(result.execution())
-            .isEqualTo(new ExecutionInfo(5, 1, 1, 42L));
+            .isEqualTo(new ExecutionInfo(5, 2, 2, 42L));
+    }
+
+    /** A barrier proves that two run at once; a third one would be seen. */
+    @Test
+    void neverRunsMoreUsersThanTheConcurrency() {
+
+        openAll(4);
+        var barrier = new CyclicBarrier(2);
+        var active = new AtomicInteger();
+        var peak = new AtomicInteger();
+
+        when(sessions.simulateUser(any(), any())).thenAnswer(call -> {
+            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+            barrier.await(10, TimeUnit.SECONDS);
+            Thread.sleep(50);
+            active.decrementAndGet();
+            return new UserSimulationResult(call.getArgument(0), session());
+        });
+
+        var result = engine.run(request(2, 4, 2));
+
+        assertThat(peak).hasValue(2);
+        assertThat(result.statistics().failedSessions()).isZero();
+        assertThat(result.statistics().sessionsAttempted()).isEqualTo(8);
+        assertThat(result.execution().effectiveConcurrency()).isEqualTo(2);
+    }
+
+    /** On day one, the first user is held back until the others are done. */
+    @Test
+    void startsADayOnlyAfterAllTasksOfThePreviousOne() {
+
+        var users = openAll(3);
+        var othersDone = new CountDownLatch(2);
+        var finished = new AtomicInteger();
+        var finishedAtDayTwo = new CopyOnWriteArrayList<Integer>();
+
+        when(clocks.advanceTo(any(), any())).thenAnswer(call -> {
+            if (call.getArgument(1).equals(
+                    Instant.parse("2027-01-03T07:00:00Z"))) {
+                finishedAtDayTwo.add(finished.get());
+            }
+            return new Advancement(call.getArgument(0), false);
+        });
+        when(sessions.simulateUser(any(), any())).thenAnswer(call -> {
+            if (call.getArgument(0).equals(users.getFirst())) {
+                await(othersDone);
+                // Time for the others to run ahead, if they could.
+                Thread.sleep(100);
+            }
+            finished.incrementAndGet();
+            othersDone.countDown();
+            return new UserSimulationResult(call.getArgument(0), session());
+        });
+
+        engine.run(request(2, 3, 3));
+
+        assertThat(finishedAtDayTwo).hasSize(3).allMatch(n -> n >= 3);
+    }
+
+    /**
+     * The first user stops the run while the second one is in a session. The
+     * other two are still waiting for a worker.
+     */
+    @Test
+    void anAbortKeepsRunningSessionsAndStartsNothingElse() {
+
+        var users = openAll(4);
+        var second = users.get(1);
+        var secondRunning = new CountDownLatch(1);
+        var aborting = new CountDownLatch(1);
+
+        when(clocks.advanceTo(any(), any())).thenAnswer(call -> {
+            if (isFor(users.getFirst(), call.getArgument(0))) {
+                await(secondRunning);
+                aborting.countDown();
+                throw new SimulationAbortedException(
+                    AbortReason.INFRASTRUCTURE_FAILURE, "Down");
+            }
+            return new Advancement(call.getArgument(0), false);
+        });
+        when(sessions.simulateUser(any(), any())).thenAnswer(call -> {
+            secondRunning.countDown();
+            await(aborting);
+            // Let the abort get as far as it can without this session.
+            Thread.sleep(200);
+            assertThat(users).noneMatch(this::isFree);
+            return new UserSimulationResult(call.getArgument(0), session());
+        });
+
+        var result = engine.run(request(3, 4, 2));
+
+        assertThat(result.status()).isEqualTo(MultiDayStatus.ABORTED);
+        assertThat(result.completedDays()).isZero();
+        assertThat(result.days()).singleElement().satisfies(day -> {
+            assertThat(day.usersAttempted()).isEqualTo(1);
+            assertThat(day.failedSessions()).isZero();
+            assertThat(day.completedReviews()).isEqualTo(10);
+        });
+        verify(sessions).simulateUser(eq(second), any());
+        verifyNoMoreInteractions(sessions);
+        verify(clocks, times(2)).advanceTo(any(), any());
+        assertThat(users).allMatch(this::isFree);
+    }
+
+    /** Both users fail at the same time, the outage in the earlier one. */
+    @Test
+    void reportsAWrongClockBeforeAnOutage() {
+
+        openAll(2);
+        var barrier = new CyclicBarrier(2);
+
+        when(clocks.advanceTo(any(), any())).thenAnswer(call -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            throw isFor(A, call.getArgument(0))
+                ? new SimulationAbortedException(
+                    AbortReason.INFRASTRUCTURE_FAILURE, "Down")
+                : new SimulationAbortedException(
+                    AbortReason.CLOCK_INCONSISTENT, "Reset");
+        });
+
+        var result = engine.run(request(1, 2, 2));
+
+        assertThat(result.abortReason())
+            .isEqualTo(AbortReason.CLOCK_INCONSISTENT);
+        assertThat(result.message()).isEqualTo("Reset");
+        assertThat(result.execution())
+            .isEqualTo(new ExecutionInfo(2, 2, 0, null));
+    }
+
+    @Test
+    void passesOnAnUnexpectedClockException() {
+
+        openAll(2);
+        when(clocks.advanceTo(any(), any()))
+            .thenThrow(new IllegalArgumentException("Broken"));
+
+        for (int concurrency : List.of(1, 2)) {
+            assertThatThrownBy(
+                () -> engine.run(request(1, 2, concurrency)))
+                .isInstanceOf(IllegalArgumentException.class);
+            assertThat(isFree(A) && isFree(B)).isTrue();
+        }
+    }
+
+    private static boolean isFor(VirtualUserProfile user, UserClock clock) {
+        return clock.virtualUserId().equals(user.virtualUserId());
+    }
+
+    private static void await(CountDownLatch latch) throws Exception {
+        assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+    }
+
+    /** That many users, starting with A and B, all initialized and fresh. */
+    private List<VirtualUserProfile> openAll(int count) {
+
+        var users = IntStream.rangeClosed(1, count)
+            .mapToObj(i -> user("virtual-user-000" + i)).toList();
+
+        when(generator.generate(any())).thenReturn(users);
+        when(initialization.initialize(any(), anyInt())).thenReturn(
+            new PopulationInitializationResult(count, count, 0, 1,
+                users.stream().map(
+                    MultiDaySimulationEngineTest::initialized).toList()));
+        users.forEach(user -> openAt(user, LocalDate.of(2027, 1, 1)));
+
+        return users;
+    }
+
+    private static MultiDayPopulationRequest request(
+            int days, int users, int concurrency) {
+        return new MultiDayPopulationRequest(days, new PopulationRequest(
+            users, 1, List.of("Java"), 1, null, concurrency, null), 0);
     }
 
     private boolean isFree(VirtualUserProfile user) {
