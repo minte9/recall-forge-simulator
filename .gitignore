@@ -43,4 +43,4 @@ population-*.json
 simulation-*.json
 
 # Clock recovery test reports
-reports/recovery/
+reports/*
