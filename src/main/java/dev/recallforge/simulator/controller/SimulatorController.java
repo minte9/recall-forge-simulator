@@ -18,7 +18,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import dev.recallforge.simulator.client.RecallForgeClient;
 import dev.recallforge.simulator.client.VirtualUserSession;
 import dev.recallforge.simulator.service.LearningInitializationService;
-import dev.recallforge.simulator.client.VirtualUserSession;
 import dev.recallforge.simulator.dto.AnswerRequest;
 import dev.recallforge.simulator.dto.AnswerResponse;
 import dev.recallforge.simulator.dto.ReviewQuestionResponse;

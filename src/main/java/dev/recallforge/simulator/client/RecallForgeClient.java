@@ -13,7 +13,6 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
-import org.springframework.web.bind.annotation.*;
 import org.springframework.core.ParameterizedTypeReference;
 
 import dev.recallforge.simulator.dto.AdvanceByRequest;

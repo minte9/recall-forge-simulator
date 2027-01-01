@@ -13,7 +13,6 @@ import dev.recallforge.simulator.statistics.PopulationStatisticsAggregator;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.*;
 
 class PopulationSimulationEngineTest {
 
